@@ -250,7 +250,7 @@ struct ToggleTodoIntent: AppIntent {
 
     func perform() async throws -> some IntentResult & ProvidesDialog {
         let res = await WidgetStatusLoader.postMutation(path: "/api/todos/\(todoId)/toggle", body: [:])
-        if !storeName.isEmpty, let status = res.status ?? (await WidgetStatusLoader.fetchStatus()) {
+        if !storeName.isEmpty, let status = (res.status == nil ? await WidgetStatusLoader.fetchStatus() : res.status) {
             await WidgetLiveActivityUpdater.updateStore(storeName: storeName, from: status)
         }
         WidgetCenter.shared.reloadAllTimelines()
@@ -300,7 +300,7 @@ struct AnswerFrictionMathIntent: AppIntent {
             path: "/api/friction/resolve",
             body: ["action": action]
         )
-        if let status = res.status ?? (await WidgetStatusLoader.fetchStatus()) {
+        if let status = (res.status == nil ? await WidgetStatusLoader.fetchStatus() : res.status) {
             await WidgetLiveActivityUpdater.updateDaily(from: status)
         }
         WidgetCenter.shared.reloadAllTimelines()
@@ -331,7 +331,7 @@ struct ToggleShopItemIntent: AppIntent {
             path: "/api/shopping/items/\(itemId)/toggle",
             body: ["checked": desired]
         )
-        if let status = res.status ?? (await WidgetStatusLoader.fetchStatus()) {
+        if let status = (res.status == nil ? await WidgetStatusLoader.fetchStatus() : res.status) {
             await WidgetLiveActivityUpdater.updateStore(
                 storeName: storeName,
                 from: status,
@@ -358,7 +358,7 @@ struct StartSweepIntent: AppIntent {
             path: "/api/sweep/start",
             body: ["request_id": "widget-sweep-\(day)", "day": day]
         )
-        if let status = res.status ?? (await WidgetStatusLoader.fetchStatus()) {
+        if let status = (res.status == nil ? await WidgetStatusLoader.fetchStatus() : res.status) {
             await WidgetLiveActivityUpdater.updateDaily(from: status)
         }
         WidgetCenter.shared.reloadAllTimelines()
@@ -373,7 +373,7 @@ struct ManualHomeIntent: AppIntent {
 
     func perform() async throws -> some IntentResult & ProvidesDialog {
         let res = await WidgetStatusLoader.postMutation(path: "/api/presence/manual-home", body: [:])
-        if let status = res.status ?? (await WidgetStatusLoader.fetchStatus()) {
+        if let status = (res.status == nil ? await WidgetStatusLoader.fetchStatus() : res.status) {
             await WidgetLiveActivityUpdater.updateDaily(from: status)
         }
         WidgetCenter.shared.reloadAllTimelines()
@@ -388,7 +388,7 @@ struct TakeOffDayIntent: AppIntent {
 
     func perform() async throws -> some IntentResult & ProvidesDialog {
         let res = await WidgetStatusLoader.postMutation(path: "/api/off-day", body: [:])
-        if let status = res.status ?? (await WidgetStatusLoader.fetchStatus()) {
+        if let status = (res.status == nil ? await WidgetStatusLoader.fetchStatus() : res.status) {
             await WidgetLiveActivityUpdater.updateDaily(from: status)
         }
         WidgetCenter.shared.reloadAllTimelines()
