@@ -1,0 +1,46 @@
+name: ChoreLock
+options:
+  bundleIdPrefix: com.LocalValue05X
+  deploymentTarget:
+    iOS: "17.0"
+  xcodeVersion: "16.0"
+settings:
+  base:
+    SWIFT_VERSION: "5.9"
+    MARKETING_VERSION: "1.0.0"
+    CURRENT_PROJECT_VERSION: "1"
+    TARGETED_DEVICE_FAMILY: "1"
+    GENERATE_INFOPLIST_FILE: NO
+    CODE_SIGNING_ALLOWED: NO
+targets:
+  ChoreLock:
+    type: application
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - path: ChoreLock
+      - path: Shared
+    dependencies:
+      - target: ChoreLockWidget
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.LocalValue05X.chorelock
+        PRODUCT_NAME: ChoreLock
+        INFOPLIST_FILE: ChoreLock/Info.plist
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        SWIFT_EMIT_LOC_STRINGS: YES
+  ChoreLockWidget:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - path: ChoreLockWidget
+      - path: Shared
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.LocalValue05X.chorelock.widget
+        PRODUCT_NAME: ChoreLockWidget
+        INFOPLIST_FILE: ChoreLockWidget/Info.plist
+        CODE_SIGNING_ALLOWED: NO
+        SKIP_INSTALL: YES
+        SWIFT_VERSION: "5.9"

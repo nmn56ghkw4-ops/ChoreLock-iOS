@@ -1,0 +1,964 @@
+import AppIntents
+import Foundation
+import SwiftUI
+import WidgetKit
+
+/// Adaptive palette that stays crisp in Light Mode, Dark Mode, AND iOS 26 Clear/Tinted Liquid Glass.
+enum WidgetPalette {
+    static let lightBg = Color(red: 0.957, green: 0.914, blue: 0.824)
+    static let darkBg = Color(red: 0.118, green: 0.114, blue: 0.102)
+
+    static let lightCard = Color(red: 1.0, green: 0.976, blue: 0.922)
+    static let darkCard = Color(red: 0.173, green: 0.165, blue: 0.149)
+
+    static let lightInk = Color(red: 0.149, green: 0.173, blue: 0.141)
+    static let darkInk = Color(red: 0.957, green: 0.929, blue: 0.867)
+
+    static let lightMuted = Color(red: 0.365, green: 0.345, blue: 0.298)
+    static let darkMuted = Color(red: 0.678, green: 0.651, blue: 0.596)
+
+    static let terracotta = Color(red: 0.729, green: 0.341, blue: 0.239)
+    static let sage = Color(red: 0.278, green: 0.569, blue: 0.420)
+    static let amber = Color(red: 0.788, green: 0.545, blue: 0.165)
+    static let crimson = Color(red: 0.835, green: 0.267, blue: 0.235)
+
+    static let background = lightBg
+    static let card = lightCard
+    static let ink = lightInk
+    static let muted = lightMuted
+    static let dotInactive = Color(red: 0.831, green: 0.788, blue: 0.694)
+}
+
+struct ChoreLockEntry: TimelineEntry {
+    let date: Date
+    let snapshot: WidgetSnapshot
+}
+
+struct ChoreLockProvider: TimelineProvider {
+    func placeholder(in context: Context) -> ChoreLockEntry {
+        ChoreLockEntry(date: Date(), snapshot: .placeholder)
+    }
+
+    func getSnapshot(in context: Context, completion: @escaping (ChoreLockEntry) -> Void) {
+        if context.isPreview {
+            completion(ChoreLockEntry(date: Date(), snapshot: WidgetStatusLoader.loadCachedSnapshot() ?? .placeholder))
+            return
+        }
+        Task {
+            let snapshot: WidgetSnapshot
+            if let status = await WidgetStatusLoader.fetchStatus() {
+                snapshot = WidgetSnapshot(status: status)
+            } else {
+                snapshot = WidgetStatusLoader.loadCachedSnapshot() ?? .placeholder
+            }
+            completion(ChoreLockEntry(date: Date(), snapshot: snapshot))
+        }
+    }
+
+    /// Deadline-driven multi-entry timeline + trustworthy offline cache (never replaces real data with fake chores).
+    func getTimeline(in context: Context, completion: @escaping (Timeline<ChoreLockEntry>) -> Void) {
+        Task {
+            let now = Date()
+            let snapshot: WidgetSnapshot
+            if let status = await WidgetStatusLoader.fetchStatus() {
+                snapshot = WidgetSnapshot(status: status)
+            } else {
+                snapshot = WidgetStatusLoader.loadCachedSnapshot() ?? .placeholder
+            }
+
+            var entries: [ChoreLockEntry] = [ChoreLockEntry(date: now, snapshot: snapshot)]
+            let deadlines = snapshot.upcomingDeadlines(after: now)
+            for dt in deadlines {
+                entries.append(ChoreLockEntry(date: dt, snapshot: snapshot))
+            }
+
+            let nextRefresh: Date
+            if let soonest = deadlines.first, soonest < now.addingTimeInterval(15 * 60) {
+                nextRefresh = soonest.addingTimeInterval(5)
+            } else {
+                nextRefresh = now.addingTimeInterval(15 * 60)
+            }
+            completion(Timeline(entries: entries, policy: .after(nextRefresh)))
+        }
+    }
+}
+
+// MARK: - Home Screen Widget (Small / Medium / Large)
+
+struct ChoreLockWidgetEntryView: View {
+    let entry: ChoreLockEntry
+    @Environment(\.widgetFamily) private var family
+    @Environment(\.widgetRenderingMode) private var renderingMode
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var isAccented: Bool { renderingMode != .fullColor }
+    private var isDark: Bool { colorScheme == .dark }
+
+    private var primaryText: Color {
+        if isAccented { return .primary }
+        return isDark ? WidgetPalette.darkInk : WidgetPalette.lightInk
+    }
+
+    private var secondaryText: Color {
+        if isAccented { return .secondary }
+        return isDark ? WidgetPalette.darkMuted : WidgetPalette.lightMuted
+    }
+
+    private var rowFill: Color {
+        if isAccented { return Color.primary.opacity(0.08) }
+        return isDark ? Color.white.opacity(0.07) : WidgetPalette.lightCard.opacity(0.85)
+    }
+
+    private var rowBorder: Color {
+        if isAccented { return Color.primary.opacity(0.18) }
+        return isDark ? Color.white.opacity(0.10) : WidgetPalette.lightInk.opacity(0.08)
+    }
+
+    private var activeTabFill: Color {
+        if isAccented { return Color.primary.opacity(0.22) }
+        return WidgetPalette.terracotta.opacity(isDark ? 0.28 : 0.16)
+    }
+
+    private var activeTabBorder: Color {
+        if isAccented { return Color.primary.opacity(0.45) }
+        return WidgetPalette.terracotta.opacity(0.55)
+    }
+
+    private var ringTrack: Color {
+        if isAccented { return Color.primary.opacity(0.22) }
+        return isDark ? Color.white.opacity(0.14) : WidgetPalette.dotInactive
+    }
+
+    var body: some View {
+        Group {
+            switch family {
+            case .systemSmall:
+                smallView
+            case .systemLarge:
+                tabbedView(isLarge: true)
+            default:
+                tabbedView(isLarge: false)
+            }
+        }
+        .containerBackground(for: .widget) {
+            if isAccented {
+                Color.clear
+            } else {
+                isDark ? WidgetPalette.darkBg : WidgetPalette.lightBg
+            }
+        }
+    }
+
+    // MARK: - Small Widget
+
+    private var smallView: some View {
+        let s = entry.snapshot
+        let top = s.chores.first
+        return VStack(alignment: .leading, spacing: 7) {
+            HStack(alignment: .top) {
+                scoreRing(score: s.score100, size: 48, lineWidth: 4.5)
+                Spacer(minLength: 0)
+                VStack(alignment: .trailing, spacing: 2) {
+                    if let active = s.activeTimer {
+                        Text(timerInterval: Date()...active.target, countsDown: true)
+                            .font(.system(size: 11, weight: .bold, design: .monospaced))
+                            .monospacedDigit()
+                            .foregroundStyle(isAccented ? Color.primary : WidgetPalette.crimson)
+                    } else if s.isOffDay {
+                        badgePill("OFF DAY", color: WidgetPalette.amber)
+                    } else {
+                        Text("\(s.totalOpenCount) due")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundStyle(secondaryText)
+                    }
+                    Text("\(formatDots(s.earnedDots))/\(s.targetDots)d")
+                        .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(secondaryText)
+                }
+            }
+
+            if !s.kitchenPrompt.isEmpty {
+                Link(destination: ChoreLockSharedConfig.kitchenURL) {
+                    Text(s.kitchenPrompt)
+                        .font(.system(size: 10.5, weight: .bold))
+                        .foregroundStyle(primaryText)
+                        .lineLimit(2)
+                        .padding(6)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(cardBackground(cornerRadius: 8))
+                }
+                .buttonStyle(.plain)
+            } else if let top {
+                choreRow(top, compact: true)
+            } else if s.journalRequiredTonight {
+                Link(destination: ChoreLockSharedConfig.journalURL) {
+                    Label("Journal tonight", systemImage: "book.closed.fill")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(primaryText)
+                        .padding(7)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(cardBackground(cornerRadius: 8))
+                }
+                .buttonStyle(.plain)
+            } else {
+                HStack(spacing: 5) {
+                    Image(systemName: "checkmark.seal.fill")
+                        .foregroundStyle(isAccented ? Color.primary : WidgetPalette.sage)
+                    Text("All cleared")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(primaryText)
+                }
+                .padding(.vertical, 4)
+            }
+
+            if let stale = s.offlineAgeLabel {
+                Text(stale)
+                    .font(.system(size: 8.5, weight: .medium, design: .monospaced))
+                    .foregroundStyle(secondaryText)
+            }
+            Spacer(minLength: 0)
+        }
+    }
+
+    // MARK: - Tabbed Medium & Large Widget
+
+    private func tabbedView(isLarge: Bool) -> some View {
+        let s = entry.snapshot
+        let tab = s.activeTab
+        return VStack(alignment: .leading, spacing: isLarge ? 8 : 5) {
+            HStack(spacing: 5) {
+                tabButton(id: "chores", label: "Chores", count: s.totalOpenCount, active: tab == "chores")
+                tabButton(id: "life", label: "Life", count: s.lifeTodos.count, active: tab == "life")
+                tabButton(id: "shop", label: "Shop", count: nil, active: tab == "shop")
+                Spacer(minLength: 2)
+                Link(destination: openTabURL(for: tab)) {
+                    HStack(spacing: 3) {
+                        if let active = s.activeTimer {
+                            Text(timerInterval: Date()...active.target, countsDown: true)
+                                .font(.system(size: 10, weight: .bold, design: .monospaced))
+                                .monospacedDigit()
+                        } else if tab == "chores" {
+                            Text("\(s.score100)/100")
+                                .font(.system(size: 10.5, weight: .bold, design: .monospaced))
+                        } else {
+                            Text("Open")
+                                .font(.system(size: 10.5, weight: .bold))
+                        }
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 8.5, weight: .bold))
+                    }
+                    .foregroundStyle(primaryText)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 4)
+                    .background(
+                        Capsule()
+                            .fill(rowFill)
+                            .overlay(Capsule().strokeBorder(rowBorder, lineWidth: 0.75))
+                    )
+                }
+                .buttonStyle(.plain)
+            }
+
+            switch tab {
+            case "life":
+                lifeTabBody(snapshot: s, isLarge: isLarge)
+            case "shop":
+                shopTabBody(snapshot: s, isLarge: isLarge)
+            default:
+                choresTabBody(snapshot: s, isLarge: isLarge)
+            }
+        }
+    }
+
+    // MARK: - Chores Tab (Shortest Path + 5/10/20m Picker + Paged List)
+
+    private func choresTabBody(snapshot s: WidgetSnapshot, isLarge: Bool) -> some View {
+        let budget = isLarge ? s.selectedMinutes : 0
+        let combo: (items: [WidgetChoreRow], totalMinutes: Int, clearsEssential: Bool) = budget > 0
+            ? s.timeBudgetCombo(minutes: budget, altIndex: s.comboAltIndex)
+            : (items: [], totalMinutes: 0, clearsEssential: false)
+        let items = budget > 0 ? combo.items : s.chores
+        let pageSize = isLarge ? 4 : 2
+        let totalPages = max(1, (items.count + pageSize - 1) / pageSize)
+        let page = s.choresPage % totalPages
+        let visible = budget > 0 ? Array(items.prefix(3)) : Array(items.dropFirst(page * pageSize).prefix(pageSize))
+
+        return VStack(alignment: .leading, spacing: isLarge ? 6 : 5) {
+            if isLarge {
+                // Shortest-path + Momentum + Weekly Forecast card
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack(spacing: 9) {
+                        scoreRing(score: s.score100, size: 38, lineWidth: 4)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(s.shortestPathSummary)
+                                .font(.system(size: 11.5, weight: .bold))
+                                .foregroundStyle(primaryText)
+                                .lineLimit(1)
+                            HStack(spacing: 6) {
+                                Text(s.weeklyForecastLine)
+                                    .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                                    .foregroundStyle(secondaryText)
+                                    .lineLimit(1)
+                                Spacer(minLength: 0)
+                                if let stale = s.offlineAgeLabel {
+                                    Text(stale)
+                                        .font(.system(size: 9, weight: .medium, design: .monospaced))
+                                        .foregroundStyle(secondaryText)
+                                }
+                            }
+                        }
+                    }
+                    momentumGrid(days: s.momentumDays, columns: 15, dotSize: 5, spacing: 3.5)
+                }
+                .padding(.horizontal, 9)
+                .padding(.vertical, 6)
+                .background(cardBackground(cornerRadius: 10))
+
+                // Interactive "I have 5 / 10 / 20 min" smart decision picker
+                HStack(spacing: 5) {
+                    Text("HAVE:")
+                        .font(.system(size: 9, weight: .bold, design: .monospaced))
+                        .foregroundStyle(secondaryText)
+                    ForEach([5, 10, 20], id: \.self) { mins in
+                        let selected = s.selectedMinutes == mins
+                        Button(intent: SelectTimeBudgetIntent(minutes: mins)) {
+                            Text("\(mins)m")
+                                .font(.system(size: 10, weight: .bold, design: .monospaced))
+                                .foregroundStyle(selected ? primaryText : secondaryText)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 3)
+                                .background(
+                                    Capsule()
+                                        .fill(selected ? activeTabFill : rowFill)
+                                        .overlay(Capsule().strokeBorder(selected ? activeTabBorder : rowBorder, lineWidth: 0.75))
+                                )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    if budget > 0 {
+                        Button(intent: SelectTimeBudgetIntent(minutes: budget, cycleAlt: true)) {
+                            Label("Another", systemImage: "arrow.triangle.2.circlepath")
+                                .font(.system(size: 9.5, weight: .bold))
+                                .foregroundStyle(primaryText)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 3)
+                                .background(cardBackground(cornerRadius: 9))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    Spacer(minLength: 0)
+                    if s.journalRequiredTonight {
+                        Link(destination: ChoreLockSharedConfig.journalURL) {
+                            Label("Journal", systemImage: "book.closed.fill")
+                                .font(.system(size: 9.5, weight: .bold))
+                                .foregroundStyle(isAccented ? Color.primary : WidgetPalette.amber)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 3)
+                                .background(cardBackground(cornerRadius: 9))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+
+            if !s.kitchenPrompt.isEmpty && !isLarge {
+                Link(destination: ChoreLockSharedConfig.kitchenURL) {
+                    HStack(spacing: 5) {
+                        Image(systemName: "camera.fill")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(isAccented ? Color.primary : WidgetPalette.terracotta)
+                        Text(s.kitchenPrompt)
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundStyle(primaryText)
+                            .lineLimit(1)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(cardBackground(cornerRadius: 8))
+                }
+                .buttonStyle(.plain)
+            }
+
+            if visible.isEmpty {
+                Spacer(minLength: 0)
+                if s.journalRequiredTonight {
+                    Link(destination: ChoreLockSharedConfig.journalURL) {
+                        HStack(spacing: 6) {
+                            Image(systemName: "book.closed.fill")
+                                .foregroundStyle(isAccented ? Color.primary : WidgetPalette.amber)
+                            Text("Essentials clear · Journal tonight")
+                                .font(.subheadline.weight(.bold))
+                                .foregroundStyle(primaryText)
+                        }
+                        .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.plain)
+                } else if !s.requirementsRemaining.isEmpty {
+                    Link(destination: openTabURL(for: "chores")) {
+                        Text("Remaining: \(s.requirementsRemaining.joined(separator: ", "))")
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(primaryText)
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.plain)
+                } else {
+                    Link(destination: openTabURL(for: "chores")) {
+                        HStack(spacing: 6) {
+                            Image(systemName: "checkmark.seal.fill")
+                                .foregroundStyle(isAccented ? Color.primary : WidgetPalette.sage)
+                            Text("All obligations cleared")
+                                .font(.subheadline.weight(.bold))
+                                .foregroundStyle(primaryText)
+                        }
+                        .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.plain)
+                }
+                Spacer(minLength: 0)
+            } else {
+                VStack(spacing: isLarge ? 5 : 4) {
+                    ForEach(visible) { row in
+                        choreRow(row, compact: false)
+                    }
+                }
+                Spacer(minLength: 0)
+                paginationFooter(
+                    tab: "chores",
+                    page: page,
+                    totalPages: budget > 0 ? 1 : totalPages,
+                    leftLabel: budget > 0
+                        ? "Fits \(budget)m (~\(combo.totalMinutes)m\(combo.clearsEssential ? " · clears essential" : ""))"
+                        : (s.offlineAgeLabel ?? s.shortestPathSummary)
+                )
+            }
+        }
+    }
+
+    // MARK: - Life Tab (Paged + Snooze)
+
+    private func lifeTabBody(snapshot s: WidgetSnapshot, isLarge: Bool) -> some View {
+        let pageSize = isLarge ? 5 : 2
+        let items = s.lifeTodos
+        let totalPages = max(1, (items.count + pageSize - 1) / pageSize)
+        let page = s.lifePage % totalPages
+        let visible = Array(items.dropFirst(page * pageSize).prefix(pageSize))
+
+        return VStack(alignment: .leading, spacing: isLarge ? 7 : 5) {
+            if isLarge, let event = s.nextEventLabel {
+                Link(destination: openTabURL(for: "life")) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "calendar")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundStyle(isAccented ? Color.primary : WidgetPalette.amber)
+                        Text(event)
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(primaryText)
+                            .lineLimit(1)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 6)
+                    .background(cardBackground(cornerRadius: 9))
+                }
+                .buttonStyle(.plain)
+            }
+
+            if items.isEmpty {
+                Spacer(minLength: 0)
+                Link(destination: openTabURL(for: "life")) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "sparkles")
+                            .foregroundStyle(isAccented ? Color.primary : WidgetPalette.sage)
+                        Text("No open Life tasks")
+                            .font(.subheadline.weight(.bold))
+                            .foregroundStyle(primaryText)
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.plain)
+                Spacer(minLength: 0)
+            } else {
+                VStack(spacing: isLarge ? 6 : 5) {
+                    ForEach(visible) { row in
+                        todoRow(row)
+                    }
+                }
+                Spacer(minLength: 0)
+                paginationFooter(
+                    tab: "life",
+                    page: page,
+                    totalPages: totalPages,
+                    leftLabel: s.offlineAgeLabel ?? "\(items.count) open task\(items.count == 1 ? "" : "s")"
+                )
+            }
+        }
+    }
+
+    // MARK: - Shop Tab (4 Most Recently Used / Updated Lists as Tappable Cards)
+
+    private func shopTabBody(snapshot s: WidgetSnapshot, isLarge: Bool) -> some View {
+        let cards = s.recentShopCards
+        let gridCols = [
+            GridItem(.flexible(), spacing: 7),
+            GridItem(.flexible(), spacing: 7)
+        ]
+
+        return VStack(alignment: .leading, spacing: 6) {
+            if cards.isEmpty {
+                Spacer(minLength: 0)
+                Link(destination: openTabURL(for: "shop")) {
+                    Text("No active shopping lists")
+                        .font(.subheadline.weight(.bold))
+                        .foregroundStyle(primaryText)
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.plain)
+                Spacer(minLength: 0)
+            } else {
+                LazyVGrid(columns: gridCols, spacing: 7) {
+                    ForEach(cards.prefix(4)) { card in
+                        Link(destination: card.deepLinkURL) {
+                            VStack(alignment: .leading, spacing: isLarge ? 6 : 3) {
+                                HStack(spacing: 5) {
+                                    Image(systemName: card.icon)
+                                        .font(.system(size: isLarge ? 12 : 10.5, weight: .bold))
+                                        .foregroundStyle(isAccented ? Color.primary : WidgetPalette.terracotta)
+                                    Text(card.title)
+                                        .font(.system(size: isLarge ? 13.5 : 12, weight: .bold))
+                                        .foregroundStyle(primaryText)
+                                        .lineLimit(1)
+                                    Spacer(minLength: 0)
+                                    Image(systemName: "arrow.up.right")
+                                        .font(.system(size: 8.5, weight: .bold))
+                                        .foregroundStyle(secondaryText)
+                                }
+
+                                let countText: String = {
+                                    if card.openCount == 0 && card.errandCount == 0 { return "All clear" }
+                                    let base = "\(card.openCount) item\(card.openCount == 1 ? "" : "s")"
+                                    return card.errandCount > 0 ? "\(base) + \(card.errandCount) errand" : base
+                                }()
+                                Text(countText)
+                                    .font(.system(size: isLarge ? 10.5 : 9.5, weight: .semibold, design: .monospaced))
+                                    .foregroundStyle(card.openCount == 0 ? secondaryText : primaryText.opacity(0.85))
+                                    .lineLimit(1)
+
+                                if isLarge {
+                                    if card.previewItems.isEmpty {
+                                        Text("Tap to open list")
+                                            .font(.caption2)
+                                            .foregroundStyle(secondaryText)
+                                            .lineLimit(1)
+                                    } else {
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            ForEach(card.previewItems.prefix(3), id: \.self) { name in
+                                                Text("• \(name)")
+                                                    .font(.system(size: 11, weight: .medium))
+                                                    .foregroundStyle(secondaryText)
+                                                    .lineLimit(1)
+                                            }
+                                        }
+                                    }
+                                    Spacer(minLength: 0)
+                                } else if let first = card.previewItems.first {
+                                    Text(first)
+                                        .font(.system(size: 10, weight: .medium))
+                                        .foregroundStyle(secondaryText)
+                                        .lineLimit(1)
+                                }
+                            }
+                            .frame(maxWidth: .infinity, minHeight: isLarge ? 110 : 44, alignment: .topLeading)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, isLarge ? 9 : 6)
+                            .background(cardBackground(cornerRadius: 11))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                Spacer(minLength: 0)
+            }
+        }
+    }
+
+    // MARK: - Components
+
+    private func tabButton(id: String, label: String, count: Int?, active: Bool) -> some View {
+        Button(intent: SwitchWidgetTabIntent(tab: id)) {
+            HStack(spacing: 3) {
+                Text(label)
+                    .font(.system(size: 11, weight: active ? .bold : .semibold))
+                if let count, count > 0 {
+                    Text("\(count)")
+                        .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                        .opacity(0.8)
+                }
+            }
+            .foregroundStyle(active ? primaryText : secondaryText)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(
+                Capsule()
+                    .fill(active ? activeTabFill : Color.clear)
+                    .overlay(Capsule().strokeBorder(active ? activeTabBorder : rowBorder, lineWidth: active ? 1.0 : 0.7))
+            )
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func paginationFooter(tab: String, page: Int, totalPages: Int, leftLabel: String) -> some View {
+        HStack(spacing: 6) {
+            Text(leftLabel)
+                .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                .foregroundStyle(secondaryText)
+                .lineLimit(1)
+            Spacer(minLength: 4)
+            if totalPages > 1 {
+                HStack(spacing: 4) {
+                    Button(intent: PageWidgetIntent(tab: tab, delta: -1, totalPages: totalPages)) {
+                        Image(systemName: "chevron.left")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(primaryText)
+                            .frame(width: 22, height: 18)
+                            .background(cardBackground(cornerRadius: 6))
+                    }
+                    .buttonStyle(.plain)
+
+                    Text("\(page + 1)/\(totalPages)")
+                        .font(.system(size: 10, weight: .bold, design: .monospaced))
+                        .foregroundStyle(secondaryText)
+                        .frame(minWidth: 24)
+
+                    Button(intent: PageWidgetIntent(tab: tab, delta: 1, totalPages: totalPages)) {
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(primaryText)
+                            .frame(width: 22, height: 18)
+                            .background(cardBackground(cornerRadius: 6))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+    }
+
+    private func choreRow(_ row: WidgetChoreRow, compact: Bool) -> some View {
+        let url = ChoreLockSharedConfig.verifyURL(choreId: row.id) ?? URL(string: "chorelock://verify/\(row.id)")!
+        let subtitle: String = {
+            if !row.proofStage.isEmpty { return row.proofStage }
+            if row.minutesLate >= 15 { return formatLate(row.minutesLate) }
+            if row.dueWithin24h { return "Due <24h" }
+            if !row.dueTime.isEmpty { return row.dueTime }
+            return row.durationMinutes > 0 ? "~\(row.durationMinutes)m" : ""
+        }()
+        return HStack(spacing: 5) {
+            Link(destination: url) {
+                HStack(spacing: 5) {
+                    priorityIcon(row.priority)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(row.title)
+                            .font(.system(size: compact ? 11 : 12.5, weight: .semibold))
+                            .foregroundStyle(primaryText)
+                            .lineLimit(1)
+                        if !compact && !subtitle.isEmpty {
+                            Text(subtitle)
+                                .font(.system(size: 9.5, weight: .medium, design: .monospaced))
+                                .foregroundStyle(row.minutesLate >= 15 && !isAccented ? WidgetPalette.crimson : secondaryText)
+                                .lineLimit(1)
+                        }
+                    }
+                    Spacer(minLength: 0)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if !compact && row.minutesLate >= 15 {
+                Button(intent: SnoozeTardyIntent(kind: "chore", itemId: row.id, preset: "1h")) {
+                    actionChip(label: "1h", icon: "clock.arrow.circlepath", tint: WidgetPalette.amber)
+                }
+                .buttonStyle(.plain)
+            }
+
+            if row.requirePhoto {
+                Link(destination: url) {
+                    actionChip(label: compact ? nil : "Verify", icon: "camera.fill", tint: WidgetPalette.terracotta)
+                }
+                .buttonStyle(.plain)
+            } else {
+                Button(intent: CompleteChoreIntent(choreId: row.id, choreTitle: row.title, requirePhoto: false)) {
+                    actionChip(label: compact ? nil : "Done", icon: "checkmark", tint: WidgetPalette.sage)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, compact ? 7 : 8)
+        .padding(.vertical, compact ? 5 : 5.5)
+        .background(cardBackground(cornerRadius: 10))
+    }
+
+    private func todoRow(_ row: WidgetTodoRow) -> some View {
+        let url = openTabURL(for: "life")
+        return HStack(spacing: 5) {
+            Link(destination: url) {
+                HStack(spacing: 5) {
+                    priorityIcon(row.priority)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(row.title)
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundStyle(primaryText)
+                            .lineLimit(1)
+                        let sub = row.minutesLate >= 15 ? formatLate(row.minutesLate) : (row.dueWithin24h && row.dueLabel.isEmpty ? "Due <24h" : row.dueLabel)
+                        if !sub.isEmpty {
+                            Text(sub)
+                                .font(.system(size: 9.5, weight: .medium, design: .monospaced))
+                                .foregroundStyle(row.minutesLate >= 15 && !isAccented ? WidgetPalette.crimson : secondaryText)
+                                .lineLimit(1)
+                        }
+                    }
+                    Spacer(minLength: 0)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if row.minutesLate >= 15 {
+                Button(intent: SnoozeTardyIntent(kind: "todo", itemId: row.id, preset: "1h")) {
+                    actionChip(label: "1h", icon: "clock.arrow.circlepath", tint: WidgetPalette.amber)
+                }
+                .buttonStyle(.plain)
+            }
+
+            Button(intent: ToggleTodoIntent(todoId: row.id, todoTitle: row.title)) {
+                actionChip(label: "Done", icon: "checkmark", tint: WidgetPalette.sage)
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5.5)
+        .background(cardBackground(cornerRadius: 10))
+    }
+
+    private func cardBackground(cornerRadius: CGFloat) -> some View {
+        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+            .fill(rowFill)
+            .overlay(
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .strokeBorder(rowBorder, lineWidth: 0.75)
+            )
+    }
+
+    private func scoreRing(score: Int, size: CGFloat, lineWidth: CGFloat) -> some View {
+        let progress = CGFloat(min(100, max(0, score))) / 100.0
+        let strokeColor: Color = isAccented
+            ? .primary
+            : (score >= 100 ? WidgetPalette.sage : WidgetPalette.terracotta)
+        return ZStack {
+            Circle().stroke(ringTrack, lineWidth: lineWidth)
+            Circle()
+                .trim(from: 0, to: max(0.03, progress))
+                .stroke(strokeColor, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
+                .rotationEffect(.degrees(-90))
+            Text("\(score)")
+                .font(.system(size: size * 0.34, weight: .bold, design: .monospaced))
+                .foregroundStyle(primaryText)
+                .minimumScaleFactor(0.7)
+        }
+        .frame(width: size, height: size)
+    }
+
+    private func actionChip(label: String?, icon: String, tint: Color) -> some View {
+        let fg: Color = isAccented ? .primary : tint
+        let fill: Color = isAccented ? Color.primary.opacity(0.14) : tint.opacity(0.16)
+        let border: Color = isAccented ? Color.primary.opacity(0.32) : tint.opacity(0.45)
+        return HStack(spacing: 3) {
+            Image(systemName: icon).font(.system(size: 9, weight: .bold))
+            if let label {
+                Text(label).font(.system(size: 9.5, weight: .bold))
+            }
+        }
+        .foregroundStyle(fg)
+        .padding(.horizontal, label == nil ? 6 : 7)
+        .padding(.vertical, 4)
+        .background(
+            Capsule()
+                .fill(fill)
+                .overlay(Capsule().strokeBorder(border, lineWidth: 0.9))
+        )
+    }
+
+    private func badgePill(_ text: String, color: Color) -> some View {
+        Text(text)
+            .font(.system(size: 9, weight: .bold, design: .monospaced))
+            .foregroundStyle(isAccented ? Color.primary : color)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(
+                Capsule()
+                    .fill(isAccented ? Color.primary.opacity(0.14) : color.opacity(0.16))
+                    .overlay(Capsule().strokeBorder(isAccented ? Color.primary.opacity(0.28) : color.opacity(0.35), lineWidth: 0.75))
+            )
+    }
+
+    @ViewBuilder
+    private func priorityIcon(_ priority: String) -> some View {
+        switch priority.lowercased() {
+        case "urgent":
+            Image(systemName: "flame.fill")
+                .font(.system(size: 10.5, weight: .bold))
+                .foregroundStyle(isAccented ? Color.primary : WidgetPalette.crimson)
+        case "important":
+            Image(systemName: "exclamationmark.circle.fill")
+                .font(.system(size: 10.5, weight: .bold))
+                .foregroundStyle(isAccented ? Color.primary : WidgetPalette.amber)
+        default:
+            Circle()
+                .fill(isAccented ? Color.primary.opacity(0.55) : WidgetPalette.sage)
+                .frame(width: 6, height: 6)
+        }
+    }
+
+    private func momentumGrid(days: [WidgetMomentumDot], columns: Int, dotSize: CGFloat, spacing: CGFloat) -> some View {
+        let rows = (30 + columns - 1) / columns
+        return VStack(alignment: .leading, spacing: spacing) {
+            ForEach(0..<rows, id: \.self) { row in
+                HStack(spacing: spacing) {
+                    ForEach(0..<columns, id: \.self) { col in
+                        let idx = row * columns + col
+                        if idx < 30 {
+                            let status = idx < days.count ? days[idx].status : "empty"
+                            momentumDot(status, size: dotSize)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func momentumDot(_ status: String, size: CGFloat) -> some View {
+        let key = status.lowercased()
+        if key == "full" {
+            Circle().fill(isAccented ? Color.primary : WidgetPalette.terracotta).frame(width: size, height: size)
+        } else if key == "partial" {
+            Circle().fill(isAccented ? Color.primary.opacity(0.5) : WidgetPalette.sage.opacity(0.65)).frame(width: size, height: size)
+        } else if key == "off_day" || key == "sick" {
+            Circle().strokeBorder(isAccented ? Color.primary.opacity(0.75) : WidgetPalette.amber, lineWidth: 1.2).frame(width: size, height: size)
+        } else {
+            Circle().strokeBorder(isAccented ? Color.primary.opacity(0.24) : ringTrack, lineWidth: 1.0).frame(width: size, height: size)
+        }
+    }
+
+    private func openTabURL(for tab: String) -> URL {
+        switch tab.lowercased() {
+        case "life": return ChoreLockSharedConfig.tabURL("life") ?? URL(string: "chorelock://tab/life")!
+        case "shop": return ChoreLockSharedConfig.tabURL("shared") ?? URL(string: "chorelock://tab/shared")!
+        default: return ChoreLockSharedConfig.tabURL("chores") ?? URL(string: "chorelock://tab/chores")!
+        }
+    }
+
+    private func formatDots(_ value: Double) -> String {
+        value.truncatingRemainder(dividingBy: 1) == 0 ? "\(Int(value))" : String(format: "%.1f", value)
+    }
+
+    private func formatLate(_ mins: Int) -> String {
+        if mins >= 60 { return "\(mins / 60)h \(mins % 60)m late" }
+        return "\(mins)m late"
+    }
+}
+
+struct ChoreLockWidget: Widget {
+    let kind: String = "ChoreLockWidget"
+
+    var body: some WidgetConfiguration {
+        StaticConfiguration(kind: kind, provider: ChoreLockProvider()) { entry in
+            ChoreLockWidgetEntryView(entry: entry)
+        }
+        .configurationDisplayName("ChoreLock Hub")
+        .description("Shortest path to done, 5/10/20m picker, Chores, Life & 4 recent Shopping lists.")
+        .supportedFamilies([.systemSmall, .systemMedium, .systemLarge])
+    }
+}
+
+// MARK: - Lock Screen Accessory Widgets (Inline / Circular / Rectangular)
+
+struct ChoreLockLockScreenView: View {
+    let entry: ChoreLockEntry
+    @Environment(\.widgetFamily) private var family
+
+    var body: some View {
+        let s = entry.snapshot
+        Group {
+            switch family {
+            case .accessoryInline:
+                if let active = s.activeTimer {
+                    HStack(spacing: 4) {
+                        Image(systemName: active.label == "Sweep" ? "timer" : "lock.fill")
+                        Text(active.label)
+                        Text(timerInterval: Date()...active.target, countsDown: true)
+                    }
+                } else if s.isActuallyFinished {
+                    Label("All cleared · \(s.score100)/100", systemImage: "checkmark.seal.fill")
+                } else if let top = s.chores.first {
+                    Label("\(s.score100)/100 · \(top.title)", systemImage: top.priority == "urgent" ? "flame.fill" : "checklist")
+                } else {
+                    Label("\(s.score100)/100 · \(s.shortestPathSummary)", systemImage: "checklist")
+                }
+
+            case .accessoryCircular:
+                ZStack {
+                    AccessoryWidgetBackground()
+                    Gauge(value: Double(min(100, max(0, s.score100))), in: 0...100) {
+                        Image(systemName: "checklist")
+                    } currentValueLabel: {
+                        if let active = s.activeTimer {
+                            Text(timerInterval: Date()...active.target, countsDown: true)
+                                .font(.system(size: 11, weight: .bold, design: .monospaced))
+                                .monospacedDigit()
+                                .minimumScaleFactor(0.6)
+                        } else {
+                            Text("\(s.score100)")
+                                .font(.system(size: 15, weight: .bold, design: .monospaced))
+                        }
+                    }
+                    .gaugeStyle(.accessoryCircularCapacity)
+                }
+
+            default:
+                VStack(alignment: .leading, spacing: 2) {
+                    if let active = s.activeTimer {
+                        HStack(spacing: 4) {
+                            Image(systemName: "timer").font(.caption2.bold())
+                            Text("\(active.label):")
+                                .font(.caption2.weight(.bold))
+                            Text(timerInterval: Date()...active.target, countsDown: true)
+                                .font(.caption2.weight(.bold).monospacedDigit())
+                        }
+                    } else {
+                        Text(s.isOffDay ? "Off Day · \(s.score100)/100" : "ChoreLock · \(s.score100)/100")
+                            .font(.caption.weight(.bold))
+                            .lineLimit(1)
+                    }
+                    Text(s.shortestPathSummary)
+                        .font(.caption2.weight(.medium))
+                        .lineLimit(2)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .containerBackground(for: .widget) { Color.clear }
+    }
+}
+
+struct ChoreLockLockScreenWidget: Widget {
+    let kind: String = "ChoreLockLockScreenWidget"
+
+    var body: some WidgetConfiguration {
+        StaticConfiguration(kind: kind, provider: ChoreLockProvider()) { entry in
+            ChoreLockLockScreenView(entry: entry)
+        }
+        .configurationDisplayName("ChoreLock Status")
+        .description("Live countdown, shortest path, and daily score on your Lock Screen.")
+        .supportedFamilies([.accessoryInline, .accessoryCircular, .accessoryRectangular])
+    }
+}
