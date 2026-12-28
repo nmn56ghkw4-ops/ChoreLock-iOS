@@ -743,12 +743,13 @@ struct WidgetSnapshot: Codable, Hashable {
             return lhs.id < rhs.id
         }
         totalOpenCount = sortedChores.count
+        let kitchenPromptForRows = kitchenPrompt
         chores = sortedChores.map { chore in
             var stage = ""
             if (chore.requireBeforeAfter ?? false) && (chore.hasBeforePhoto ?? false) {
                 stage = "Before saved · snap after"
-            } else if chore.title.lowercased().contains("kitchen") && !kitchenPrompt.isEmpty {
-                stage = kitchenPrompt
+            } else if chore.title.lowercased().contains("kitchen") && !kitchenPromptForRows.isEmpty {
+                stage = kitchenPromptForRows
             }
             return WidgetChoreRow(
                 id: chore.id,
