@@ -181,7 +181,7 @@ struct PageWidgetIntent: AppIntent {
             WidgetTabStorage.choresPage = (cur + delta + safeTotal) % safeTotal
         }
         UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: "widgetNavigationTime")
-        WidgetCenter.shared.reloadTimelines(ofKind: "ChoreLockWidget")
+        WidgetCenter.shared.reloadAllTimelines()
         return .result()
     }
 }
@@ -210,7 +210,7 @@ struct SelectTimeBudgetIntent: AppIntent {
             WidgetTabStorage.comboAltIndex = 0
         }
         UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: "widgetNavigationTime")
-        WidgetCenter.shared.reloadTimelines(ofKind: "ChoreLockWidget")
+        WidgetCenter.shared.reloadAllTimelines()
         return .result()
     }
 }

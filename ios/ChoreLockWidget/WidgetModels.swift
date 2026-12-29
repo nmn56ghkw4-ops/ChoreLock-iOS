@@ -329,6 +329,7 @@ struct WidgetTodo: Codable {
 
 struct WidgetAgendaItem: Codable, Hashable, Identifiable {
     let id: Int
+    var source: String? = nil
     let day: String
     let title: String
     let time: String
@@ -793,11 +794,22 @@ struct WidgetSnapshot: Codable, Hashable {
         let nextDay = Calendar.current.date(byAdding: .day, value: 1, to: fmt.date(from: today) ?? now) ?? now
         let tomorrow = fmt.string(from: nextDay)
         var dated: [(String, WidgetAgendaItem)] = []
+        func dayLabel(_ day: String) -> String {
+            day == today ? "Today" : (day == tomorrow ? "Tomorrow" : WidgetSnapshot.shortDate(day))
+        }
+        for todo in sortedTodos {
+            let day = String((todo.dueDate ?? "").prefix(10))
+            guard day.count == 10, day >= today else { continue }
+            let time = todo.dueTime ?? ""
+            dated.append(("0" + day + time, WidgetAgendaItem(id: -todo.id, source: "life", day: dayLabel(day), title: todo.title, time: time)))
+        }
         for event in status.calendarEvents ?? [] {
             let start = event.startIso ?? ""
             var day = String(start.prefix(10))
+            var source = "calendar"
             var time = event.isAllDay == true ? "" : String(start.dropFirst(11).prefix(5))
             if let id = event.choreId, id > 0, let chore = allChores.first(where: { $0.id == id }) {
+                source = (chore.category == "daily" || chore.scheduleType == "daily") ? "daily" : "chore"
                 if chore.completedToday == true && day == today { continue }
                 let pushed = String((chore.pushedToDate ?? "").prefix(10))
                 let due = String((chore.dueDate ?? "").prefix(10))
@@ -806,12 +818,13 @@ struct WidgetSnapshot: Codable, Hashable {
                 if let hour = chore.dueTime, !hour.isEmpty { time = hour }
             }
             guard day >= today, day.count == 10 else { continue }
-            let label = day == today ? "Today" : (day == tomorrow ? "Tomorrow" : WidgetSnapshot.shortDate(day))
-            let item = WidgetAgendaItem(id: event.id, day: label, title: event.title, time: time)
-            dated.append((day + time, item))
+            let label = dayLabel(day)
+            if dated.contains(where: { $0.1.day == label && $0.1.title.caseInsensitiveCompare(event.title) == .orderedSame }) { continue }
+            let item = WidgetAgendaItem(id: event.id, source: source, day: label, title: event.title, time: time)
+            dated.append(((source == "daily" ? "1" : "0") + day + time, item))
         }
         let ordered = dated.sorted { $0.0 < $1.0 }.map { $0.1 }
-        agenda = Array(ordered.prefix(8))
+        agenda = ordered
         nextEventLabel = ordered.first.map { "\($0.day) · \($0.title)" }
 
 

@@ -5,6 +5,9 @@ import WidgetKit
 struct ChoreLockWidgetBundle: WidgetBundle {
     var body: some Widget {
         ChoreLockWidget()
+        ChoreLockWidget(pinned: "chores")
+        ChoreLockWidget(pinned: "life")
+        ChoreLockWidget(pinned: "shop")
         ChoreLockLockScreenWidget()
         DailyChoresLiveActivityWidget()
         StoreShoppingLiveActivityWidget()

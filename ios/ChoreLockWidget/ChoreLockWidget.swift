@@ -3,8 +3,64 @@ import Foundation
 import SwiftUI
 import WidgetKit
 
-/// Adaptive palette that stays crisp in Light Mode, Dark Mode, AND iOS 26 Clear/Tinted Liquid Glass.
+import UIKit
+
 enum WidgetPalette {
+    static let sheet: UIImage = {
+        let side = 512
+        var seed: UInt64 = 0xA371C8
+        func random() -> Double {
+            seed = seed &* 6364136223846793005 &+ 1
+            return Double(seed >> 32) / 4294967296.0
+        }
+        var pulp = (0..<(side * side)).map { _ in 14 * (random() + random() - 1) }
+        for (step, strength) in [(4, 12.0), (16, 8.0), (64, 9.0)] {
+            let n = side / step
+            let knots = (0..<(n * n)).map { _ in (random() - 0.5) * strength }
+            for y in 0..<side {
+                let top = y / step * n
+                let bottom = (top + n) % knots.count
+                let v = Double(y % step) / Double(step)
+                for x in 0..<side {
+                    let left = x / step
+                    let right = (left + 1) % n
+                    let u = Double(x % step) / Double(step)
+                    let a = knots[top + left] * (1 - u) + knots[top + right] * u
+                    let b = knots[bottom + left] * (1 - u) + knots[bottom + right] * u
+                    pulp[y * side + x] += a * (1 - v) + b * v
+                }
+            }
+        }
+        for _ in 0..<1600 {
+            let x = random() * Double(side), y = random() * Double(side)
+            let angle = random() * .pi
+            let length = 3 + Int(random() * 14)
+            let tone = (random() - 0.58) * 38
+            for i in 0..<length {
+                let col = Int(x + cos(angle) * Double(i) + Double(side)) % side
+                let row = Int(y + sin(angle) * Double(i)) % side
+                pulp[row * side + col] += tone * sin(.pi * Double(i) / Double(length))
+            }
+        }
+        var pixels = [UInt8]()
+        pixels.reserveCapacity(side * side * 4)
+        for grain in pulp {
+            pixels.append(UInt8(clamping: 249 + Int(grain)))
+            pixels.append(UInt8(clamping: 237 + Int(grain * 1.13)))
+            pixels.append(UInt8(clamping: 212 + Int(grain * 1.35)))
+            pixels.append(255)
+        }
+        guard let provider = CGDataProvider(data: Data(pixels) as CFData),
+              let image = CGImage(width: side, height: side, bitsPerComponent: 8, bitsPerPixel: 32,
+                                  bytesPerRow: side * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                  bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue),
+                                  provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
+        else { return UIImage() }
+        return UIImage(cgImage: image, scale: 2, orientation: .up)
+    }()
+    static let plum = Color(red: 0.37, green: 0.24, blue: 0.36)
+    static let blue = Color(red: 0.14, green: 0.31, blue: 0.44)
+    static let mint = Color(red: 0.63, green: 0.83, blue: 0.72)
     static let lightBg = Color(red: 244/255.0, green: 233/255.0, blue: 210/255.0)
     static let darkBg = Color(red: 13/255.0, green: 14/255.0, blue: 17/255.0)
 
@@ -95,29 +151,29 @@ struct ChoreLockWidgetEntryView: View {
     let entry: ChoreLockEntry
     @Environment(\.widgetFamily) private var family
     @Environment(\.widgetRenderingMode) private var renderingMode
-    @Environment(\.colorScheme) private var colorScheme
+    var pinned: String? = nil
 
     private var isAccented: Bool { renderingMode != .fullColor }
-    private var isDark: Bool { colorScheme == .dark }
+
 
     private var primaryText: Color {
         if isAccented { return .primary }
-        return isDark ? WidgetPalette.darkInk : WidgetPalette.lightInk
+        return WidgetPalette.lightInk
     }
 
     private var secondaryText: Color {
         if isAccented { return .secondary }
-        return isDark ? WidgetPalette.darkMuted : WidgetPalette.lightMuted
+        return WidgetPalette.lightMuted
     }
 
     private var rowFill: Color {
         if isAccented { return Color.primary.opacity(0.08) }
-        return isDark ? WidgetPalette.darkCard : WidgetPalette.lightCard
+        return WidgetPalette.lightCard
     }
 
     private var rowBorder: Color {
         if isAccented { return Color.primary.opacity(0.18) }
-        return isDark ? Color.white.opacity(0.10) : WidgetPalette.lightInk.opacity(0.08)
+        return WidgetPalette.lightInk.opacity(0.08)
     }
 
     private var activeTabFill: Color {
@@ -132,7 +188,7 @@ struct ChoreLockWidgetEntryView: View {
 
     private var ringTrack: Color {
         if isAccented { return Color.primary.opacity(0.22) }
-        return isDark ? Color.white.opacity(0.14) : WidgetPalette.dotInactive
+        return WidgetPalette.dotInactive
     }
 
     var body: some View {
@@ -154,12 +210,13 @@ struct ChoreLockWidgetEntryView: View {
             }
             }
         }
-        .widgetURL(openTabURL(for: entry.snapshot.activeTab))
+        .foregroundStyle(primaryText)
+        .widgetURL(openTabURL(for: pinned ?? entry.snapshot.activeTab))
         .containerBackground(for: .widget) {
             if isAccented {
                 Color.clear
             } else {
-                isDark ? WidgetPalette.darkBg : WidgetPalette.lightBg
+                WidgetPalette.lightBg.overlay { Image(uiImage: WidgetPalette.sheet).resizable(resizingMode: .tile).opacity(0.78).accessibilityHidden(true) }
             }
         }
     }
@@ -239,12 +296,17 @@ struct ChoreLockWidgetEntryView: View {
 
     private func tabbedView(isLarge: Bool) -> some View {
         let s = entry.snapshot
-        let tab = s.activeTab
+        let tab = pinned ?? s.activeTab
         return VStack(alignment: .leading, spacing: isLarge ? 8 : 5) {
             HStack(spacing: 5) {
+                if pinned != nil {
+                    Text(tab.uppercased()).font(.headline.monospaced()).tracking(1.2)
+                        .foregroundStyle(isAccented ? primaryText : WidgetPalette.terracotta)
+                } else {
                 tabButton(id: "chores", label: "Chores", count: s.isActuallyFinished ? 0 : s.totalOpenCount, active: tab == "chores")
                 tabButton(id: "life", label: "Life", count: s.lifeTodos.count, active: tab == "life")
                 tabButton(id: "shop", label: "Shop", count: nil, active: tab == "shop")
+                }
                 Spacer(minLength: 2)
                 Link(destination: openTabURL(for: tab)) {
                     HStack(spacing: 3) {
@@ -445,6 +507,10 @@ struct ChoreLockWidgetEntryView: View {
                     }
                 }
                 Spacer(minLength: 0)
+                if family == .systemLarge && visible.count == 1 && s.kitchenPrompt.isEmpty, let upcoming = s.agenda.first {
+                    Text("COMING UP").font(.caption2.bold()).tracking(1.2).foregroundStyle(secondaryText)
+                    agendaCard(upcoming, featured: false)
+                }
                 paginationFooter(
                     tab: "chores",
                     page: page,
@@ -490,16 +556,19 @@ struct ChoreLockWidgetEntryView: View {
     // MARK: - Life Tab (Paged + Snooze)
 
     private func agendaCard(_ event: WidgetAgendaItem, featured: Bool) -> some View {
-        Link(destination: openTabURL(for: "life")) {
+        let chore = event.source == "chore" || event.source == "daily"
+        let fill = chore ? WidgetPalette.plum : (event.source == "life" ? WidgetPalette.blue : WidgetPalette.amber)
+        let ink = isAccented ? primaryText : (event.source == "calendar" ? WidgetPalette.lightInk : Color.white)
+        return Link(destination: openTabURL(for: chore ? "chores" : "life")) {
             HStack(spacing: 10) {
-                Image(systemName: featured ? "calendar" : "calendar.badge.clock")
+                Image(systemName: chore ? "checklist" : (event.source == "life" ? "bookmark" : "calendar"))
                     .font(.system(size: featured ? 20 : 14, weight: .semibold))
-                    .foregroundStyle(isAccented ? Color.primary : (featured ? WidgetPalette.amber : primaryText))
+                    .foregroundStyle(ink)
                     .widgetAccentable()
                 VStack(alignment: .leading, spacing: 3) {
                     Text(event.time.isEmpty ? event.day : event.day + "  ·  " + event.time)
                         .font(.system(size: 11, weight: .bold, design: .rounded))
-                        .foregroundStyle(isAccented ? Color.primary : (featured ? WidgetPalette.amber : secondaryText))
+                        .foregroundStyle(ink)
                     Text(event.title)
                         .font(.system(size: featured ? 16 : 13, weight: .semibold, design: .rounded))
                         .lineLimit(1).minimumScaleFactor(0.78)
@@ -507,9 +576,9 @@ struct ChoreLockWidgetEntryView: View {
                 Spacer(minLength: 0)
                 Image(systemName: "chevron.right").font(.caption2.bold()).opacity(0.65)
             }
-            .foregroundStyle(featured && !isAccented ? Color.white : primaryText)
+            .foregroundStyle(ink)
             .padding(.horizontal, 12).frame(height: featured ? 55 : 41)
-            .background(RoundedRectangle(cornerRadius: 13).fill(isAccented ? Color.primary.opacity(featured ? 0.2 : 0.08) : (featured ? WidgetPalette.sage : rowFill)))
+            .background(RoundedRectangle(cornerRadius: 13).fill(isAccented ? Color.primary.opacity(featured ? 0.2 : 0.08) : fill))
             .contentShape(Rectangle())
         }.buttonStyle(.plain)
     }
@@ -519,13 +588,14 @@ struct ChoreLockWidgetEntryView: View {
         let slots = tall ? 8 : 4
         let pageSize = isLarge ? slots : 2
         let items = s.lifeTodos
+        let events = s.agenda.filter { $0.source != "life" }
         let totalPages = max(1, (items.count + pageSize - 1) / pageSize)
         let page = s.lifePage % totalPages
         let visible = Array(items.dropFirst(page * pageSize).prefix(pageSize))
         let extras = max(0, slots - max(1, visible.count))
 
         return VStack(alignment: .leading, spacing: isLarge ? 6 : 5) {
-            if isLarge, let event = s.agenda.first {
+            if isLarge, let event = events.first {
                 agendaCard(event, featured: true)
             }
             if items.isEmpty {
@@ -547,10 +617,10 @@ struct ChoreLockWidgetEntryView: View {
                     }
                 }
             }
-            if isLarge && extras > 0 && s.agenda.count > 1 {
+            if isLarge && extras > 0 && events.count > 1 {
                 Text("COMING UP").font(.system(size: 10, weight: .bold)).tracking(1.2)
                     .foregroundStyle(secondaryText)
-                ForEach(Array(s.agenda.dropFirst().prefix(extras))) { event in
+                ForEach(Array(events.dropFirst().prefix(extras))) { event in
                     agendaCard(event, featured: false)
                 }
             }
@@ -588,21 +658,23 @@ struct ChoreLockWidgetEntryView: View {
                 Spacer(minLength: 0)
             } else {
                 LazyVGrid(columns: gridCols, spacing: 7) {
-                    ForEach(cards.prefix(4)) { card in
+                    ForEach(Array(cards.prefix(4).enumerated()), id: \.element.id) { index, card in
+                        let colors = [WidgetPalette.terracotta, WidgetPalette.amber, WidgetPalette.blue, WidgetPalette.mint]
+                        let ink = isAccented ? primaryText : (index.isMultiple(of: 2) ? Color.white : WidgetPalette.lightInk)
                         Link(destination: card.deepLinkURL) {
                             VStack(alignment: .leading, spacing: isLarge ? 6 : 3) {
                                 HStack(spacing: 5) {
                                     Image(systemName: card.icon)
                                         .font(.system(size: isLarge ? 12 : 10.5, weight: .bold))
-                                        .foregroundStyle(isAccented ? Color.primary : WidgetPalette.terracotta)
+                                        .foregroundStyle(ink)
                                     Text(card.title)
                                         .font(.system(size: isLarge ? 13.5 : 12, weight: .bold))
-                                        .foregroundStyle(primaryText)
+                                        .foregroundStyle(ink)
                                         .lineLimit(1)
                                     Spacer(minLength: 0)
                                     Image(systemName: "arrow.up.right")
                                         .font(.system(size: 8.5, weight: .bold))
-                                        .foregroundStyle(secondaryText)
+                                        .foregroundStyle(ink)
                                 }
 
                                 let countText: String = {
@@ -612,21 +684,21 @@ struct ChoreLockWidgetEntryView: View {
                                 }()
                                 Text(countText)
                                     .font(.system(size: isLarge ? 10.5 : 9.5, weight: .semibold, design: .monospaced))
-                                    .foregroundStyle(card.openCount == 0 ? secondaryText : primaryText.opacity(0.85))
+                                    .foregroundStyle(ink)
                                     .lineLimit(1)
 
                                 if isLarge {
                                     if card.previewItems.isEmpty {
                                         Text("Tap to open list")
                                             .font(.caption2)
-                                            .foregroundStyle(secondaryText)
+                                            .foregroundStyle(ink)
                                             .lineLimit(1)
                                     } else {
                                         VStack(alignment: .leading, spacing: 2) {
                                             ForEach(card.previewItems.prefix(3), id: \.self) { name in
                                                 Text("• \(name)")
                                                     .font(.system(size: 11, weight: .medium))
-                                                    .foregroundStyle(secondaryText)
+                                                    .foregroundStyle(ink)
                                                     .lineLimit(1)
                                             }
                                         }
@@ -635,14 +707,14 @@ struct ChoreLockWidgetEntryView: View {
                                 } else if let first = card.previewItems.first {
                                     Text(first)
                                         .font(.system(size: 10, weight: .medium))
-                                        .foregroundStyle(secondaryText)
+                                        .foregroundStyle(ink)
                                         .lineLimit(1)
                                 }
                             }
                             .frame(maxWidth: .infinity, minHeight: isLarge ? 110 : 44, alignment: .topLeading)
                             .padding(.horizontal, 9)
                             .padding(.vertical, isLarge ? 9 : 6)
-                            .background(cardBackground(cornerRadius: 11))
+                            .background(RoundedRectangle(cornerRadius: 11).fill(isAccented ? rowFill : colors[index]))
                         }
                         .buttonStyle(.plain)
                     }
@@ -671,7 +743,7 @@ struct ChoreLockWidgetEntryView: View {
             .contentShape(Rectangle())
             .background(
                 Capsule()
-                    .fill(active ? activeTabFill : Color.clear)
+                    .fill(active ? (id == "life" && !isAccented ? WidgetPalette.blue : activeTabFill) : Color.primary.opacity(0.05))
                     .overlay(Capsule().strokeBorder(active ? activeTabBorder : rowBorder, lineWidth: active ? 1.0 : 0.7))
             )
         }
@@ -732,12 +804,12 @@ struct ChoreLockWidgetEntryView: View {
                     VStack(alignment: .leading, spacing: 1) {
                         Text(row.title)
                             .font(.system(size: compact ? 11 : 12.5, weight: .semibold))
-                            .foregroundStyle(primaryText)
+                            .foregroundStyle(isAccented ? primaryText : Color.white)
                             .lineLimit(1)
                         if !compact && !subtitle.isEmpty {
                             Text(subtitle)
                                 .font(.system(size: 9.5, weight: .medium, design: .monospaced))
-                                .foregroundStyle(row.minutesLate >= 15 && !isAccented ? WidgetPalette.crimson : secondaryText)
+                                .foregroundStyle(isAccented ? secondaryText : Color.white.opacity(0.9))
                                 .lineLimit(1)
                         }
                     }
@@ -756,19 +828,19 @@ struct ChoreLockWidgetEntryView: View {
 
             if row.requirePhoto {
                 Link(destination: url) {
-                    actionChip(label: compact ? nil : "Verify", icon: "camera.fill", tint: WidgetPalette.terracotta)
+                    actionChip(label: compact ? nil : "Verify", icon: "camera.fill", tint: .white)
                 }
                 .buttonStyle(.plain)
             } else {
                 Button(intent: CompleteChoreIntent(choreId: row.id, choreTitle: row.title, requirePhoto: false)) {
-                    actionChip(label: compact ? nil : "Done", icon: "checkmark", tint: WidgetPalette.sage)
+                    actionChip(label: compact ? nil : "Done", icon: "checkmark", tint: .white)
                 }
                 .buttonStyle(.plain)
             }
         }
         .padding(.horizontal, compact ? 7 : 8)
         .padding(.vertical, compact ? 5 : 5.5)
-        .background(cardBackground(cornerRadius: 10))
+        .background(RoundedRectangle(cornerRadius: 10).fill(isAccented ? rowFill : WidgetPalette.plum))
     }
 
     private func todoRow(_ row: WidgetTodoRow) -> some View {
@@ -810,7 +882,7 @@ struct ChoreLockWidgetEntryView: View {
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 5.5)
-        .background(cardBackground(cornerRadius: 10))
+        .background(RoundedRectangle(cornerRadius: 10).fill(isAccented ? rowFill : WidgetPalette.mint))
     }
 
     private func cardBackground(cornerRadius: CGFloat) -> some View {
@@ -942,7 +1014,8 @@ struct ChoreLockWidgetEntryView: View {
 }
 
 struct ChoreLockWidget: Widget {
-    let kind: String = "ChoreLockWidget"
+    var pinned: String? = nil
+    var kind: String { pinned.map { "ChoreLockWidget." + $0 } ?? "ChoreLockWidget" }
 
     private var sizes: [WidgetFamily] {
         var result: [WidgetFamily] = [.systemSmall, .systemMedium, .systemLarge, .systemExtraLarge]
@@ -964,11 +1037,11 @@ struct ChoreLockWidget: Widget {
 
     var body: some WidgetConfiguration {
         StaticConfiguration(kind: kind, provider: ChoreLockProvider()) { entry in
-            ChoreLockWidgetEntryView(entry: entry)
+            ChoreLockWidgetEntryView(entry: entry, pinned: pinned)
         }
-        .configurationDisplayName("ChoreLock Hub")
+        .configurationDisplayName(Text(pinned?.capitalized ?? "ChoreLock Hub"))
         .description("Shortest path to done, 5/10/20m picker, Chores, Life & 4 recent Shopping lists.")
-        .supportedFamilies(sizes)
+        .supportedFamilies(pinned == nil ? sizes : sizes.filter { $0 != .systemSmall })
     }
 }
 
