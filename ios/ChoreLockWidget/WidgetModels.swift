@@ -471,6 +471,8 @@ struct WidgetSnapshot: Codable, Hashable {
     let totalOpenCount: Int
     let remainingEssentials: Int
     var requirementsMet = false
+    var hasMomentum = false
+    var hasJournalCount = false
     let lifeTodos: [WidgetTodoRow]
     var agenda: [WidgetAgendaItem] = []
     let nextEventLabel: String?
@@ -521,6 +523,9 @@ struct WidgetSnapshot: Codable, Hashable {
     }
 
     var weeklyForecastLine: String {
+        if !hasJournalCount && !hasMomentum { return "Daily score · \(score100)/100" }
+        if !hasMomentum { return "Journal · \(journalThisWeek)/\(journalTargetWeek) nights" }
+        if !hasJournalCount { return "\(Int(earnedDots.rounded()))/\(targetDots) dots" }
         let remJournal = max(0, journalTargetWeek - journalThisWeek)
         let cal = Calendar.current
         let weekday = cal.component(.weekday, from: Date()) // 1=Sun, 2=Mon..7=Sat
@@ -536,21 +541,21 @@ struct WidgetSnapshot: Codable, Hashable {
 
     /// Selects a realistic chore combo fitting a 5 / 10 / 20 minute time budget (with alternate cycling).
     func timeBudgetCombo(minutes: Int, altIndex: Int) -> (items: [WidgetChoreRow], totalMinutes: Int, clearsEssential: Bool) {
-        guard minutes > 0, !chores.isEmpty else { return ([], 0, false) }
+        guard !isActuallyFinished, minutes > 0, !chores.isEmpty else { return ([], 0, false) }
         let pool = chores.filter { ($0.durationMinutes > 0 ? $0.durationMinutes : 5) <= minutes }
-        let source = pool.isEmpty ? chores : pool
+        let source = pool
         let offset = altIndex % max(1, source.count)
         let rotated = Array(source.dropFirst(offset) + source.prefix(offset))
         var chosen: [WidgetChoreRow] = []
         var used = 0
         for row in rotated {
             let dur = max(3, row.durationMinutes > 0 ? row.durationMinutes : 5)
-            if chosen.isEmpty || (used + dur <= minutes && chosen.count < 3) {
+            if used + dur <= minutes && chosen.count < 3 {
                 chosen.append(row)
                 used += dur
             }
         }
-        return (chosen, used, chosen.contains(where: \.isDaily))
+        return (chosen, used, !requirementsMet && chosen.contains { requirementsRemaining.contains($0.title) })
     }
 
     /// Computes upcoming exact deadline timestamps for deadline-driven WidgetKit timeline entries.
@@ -681,6 +686,8 @@ struct WidgetSnapshot: Codable, Hashable {
 
         let mom = status.momentum30 ?? status.score?.momentum30
         let rawDays = mom?.days ?? []
+        hasMomentum = !rawDays.isEmpty
+        hasJournalCount = status.score?.journalThisWeek != nil
         momentumDays = rawDays.enumerated().map { idx, day in
             WidgetMomentumDot(id: idx, status: day.status ?? "miss", score100: day.score100 ?? 0)
         }

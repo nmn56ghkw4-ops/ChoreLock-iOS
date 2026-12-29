@@ -168,7 +168,7 @@ struct ChoreLockWidgetEntryView: View {
 
     private var smallView: some View {
         let s = entry.snapshot
-        let top = s.chores.first
+        let top = s.isActuallyFinished ? nil : s.chores.first
         return VStack(alignment: .leading, spacing: 7) {
             HStack(alignment: .top) {
                 scoreRing(score: s.score100, size: 48, lineWidth: 4.5)
@@ -182,7 +182,7 @@ struct ChoreLockWidgetEntryView: View {
                     } else if s.isOffDay {
                         badgePill("OFF DAY", color: WidgetPalette.amber)
                     } else {
-                        Text("\(s.totalOpenCount) due")
+                        Text(s.isActuallyFinished ? "Done" : "\(s.totalOpenCount) due")
                             .font(.system(size: 11, weight: .bold))
                             .foregroundStyle(secondaryText)
                     }
@@ -242,7 +242,7 @@ struct ChoreLockWidgetEntryView: View {
         let tab = s.activeTab
         return VStack(alignment: .leading, spacing: isLarge ? 8 : 5) {
             HStack(spacing: 5) {
-                tabButton(id: "chores", label: "Chores", count: s.totalOpenCount, active: tab == "chores")
+                tabButton(id: "chores", label: "Chores", count: s.isActuallyFinished ? 0 : s.totalOpenCount, active: tab == "chores")
                 tabButton(id: "life", label: "Life", count: s.lifeTodos.count, active: tab == "life")
                 tabButton(id: "shop", label: "Shop", count: nil, active: tab == "shop")
                 Spacer(minLength: 2)
@@ -288,7 +288,7 @@ struct ChoreLockWidgetEntryView: View {
     // MARK: - Chores Tab (Shortest Path + 5/10/20m Picker + Paged List)
 
     private func choresTabBody(snapshot s: WidgetSnapshot, isLarge: Bool) -> some View {
-        let budget = isLarge ? s.selectedMinutes : 0
+        let budget = isLarge && !s.isActuallyFinished ? s.selectedMinutes : 0
         let combo: (items: [WidgetChoreRow], totalMinutes: Int, clearsEssential: Bool) = budget > 0
             ? s.timeBudgetCombo(minutes: budget, altIndex: s.comboAltIndex)
             : (items: [], totalMinutes: 0, clearsEssential: false)
@@ -299,6 +299,9 @@ struct ChoreLockWidgetEntryView: View {
         let visible = budget > 0 ? Array(items.prefix(3)) : Array(items.dropFirst(page * pageSize).prefix(pageSize))
 
         return VStack(alignment: .leading, spacing: isLarge ? 6 : 5) {
+            if isLarge && s.isActuallyFinished {
+                completedDay(s)
+            } else {
             if isLarge {
                 // Shortest-path + Momentum + Weekly Forecast card
                 VStack(alignment: .leading, spacing: 5) {
@@ -323,7 +326,7 @@ struct ChoreLockWidgetEntryView: View {
                             }
                         }
                     }
-                    momentumGrid(days: s.momentumDays, columns: 15, dotSize: 5, spacing: 3.5)
+                    if s.hasMomentum { momentumGrid(days: s.momentumDays, columns: 15, dotSize: 5, spacing: 3.5) }
                 }
                 .padding(.horizontal, 9)
                 .padding(.vertical, 6)
@@ -395,7 +398,11 @@ struct ChoreLockWidgetEntryView: View {
                 .buttonStyle(.plain)
             }
 
-            if visible.isEmpty {
+            if visible.isEmpty && budget > 0 {
+                Text("Nothing fits this window. Tap the selected time to see all chores.")
+                    .font(.caption).foregroundStyle(secondaryText)
+                Spacer(minLength: 0)
+            } else if visible.isEmpty {
                 Spacer(minLength: 0)
                 if s.journalRequiredTonight {
                     Link(destination: ChoreLockSharedConfig.journalURL) {
@@ -447,6 +454,36 @@ struct ChoreLockWidgetEntryView: View {
                         : (s.offlineAgeLabel ?? s.shortestPathSummary)
                 )
             }
+            }
+        }
+    }
+
+    private func completedDay(_ s: WidgetSnapshot) -> some View {
+        let capacity = family == .systemLarge ? 3 : 7
+        return VStack(alignment: .leading, spacing: 7) {
+            Link(destination: openTabURL(for: "chores")) {
+                HStack(spacing: 14) {
+                    Image(systemName: "checkmark.seal.fill").font(.system(size: 32))
+                        .foregroundStyle(isAccented ? Color.primary : WidgetPalette.amber)
+                        .widgetAccentable()
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Today is done").font(.title3.bold())
+                        Text(s.weeklyForecastLine).font(.caption).lineLimit(1)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .foregroundStyle(isAccented ? Color.primary : Color.white)
+                .padding(14)
+                .background(RoundedRectangle(cornerRadius: 16).fill(isAccented ? Color.primary.opacity(0.18) : WidgetPalette.sage))
+            }.buttonStyle(.plain)
+            if !s.agenda.isEmpty {
+                Text("COMING UP").font(.caption2.bold()).tracking(1.3).foregroundStyle(secondaryText)
+                ForEach(Array(s.agenda.prefix(capacity))) { item in
+                    agendaCard(item, featured: false)
+                }
+            }
+            Spacer(minLength: 0)
+            if let age = s.offlineAgeLabel { Text(age).font(.caption2).foregroundStyle(secondaryText) }
         }
     }
 
