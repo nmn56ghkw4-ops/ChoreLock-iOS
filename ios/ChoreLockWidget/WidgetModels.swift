@@ -261,6 +261,8 @@ struct WidgetMomentumDay: Codable, Identifiable, Hashable {
 }
 
 struct WidgetChore: Codable {
+    let pushedToDate: String?
+    let dueDate: String?
     let id: Int
     let title: String
     let dueToday: Bool?
@@ -283,6 +285,8 @@ struct WidgetChore: Codable {
 
     enum CodingKeys: String, CodingKey {
         case id, title, priority, category
+        case pushedToDate = "pushed_to_date"
+        case dueDate = "due_date"
         case dueToday = "due_today"
         case completedToday = "completed_today"
         case requirePhoto = "require_photo"
@@ -323,7 +327,15 @@ struct WidgetTodo: Codable {
     }
 }
 
+struct WidgetAgendaItem: Codable, Hashable, Identifiable {
+    let id: Int
+    let day: String
+    let title: String
+    let time: String
+}
+
 struct WidgetCalendarEvent: Codable {
+    let choreId: Int?
     let id: Int
     let title: String
     let startIso: String?
@@ -331,6 +343,7 @@ struct WidgetCalendarEvent: Codable {
 
     enum CodingKeys: String, CodingKey {
         case id, title
+        case choreId = "chore_id"
         case startIso = "start_iso"
         case isAllDay = "is_all_day"
     }
@@ -459,6 +472,7 @@ struct WidgetSnapshot: Codable, Hashable {
     let remainingEssentials: Int
     var requirementsMet = false
     let lifeTodos: [WidgetTodoRow]
+    var agenda: [WidgetAgendaItem] = []
     let nextEventLabel: String?
     let recentShopCards: [WidgetShopCard]
     let activeTab: String
@@ -765,20 +779,34 @@ struct WidgetSnapshot: Codable, Hashable {
             )
         }
 
-        let upcomingEvent = (status.calendarEvents ?? [])
-            .filter { ev in
-                let d = String((ev.startIso ?? "").prefix(10))
-                return !d.isEmpty && (todayPrefix.isEmpty || d >= todayPrefix)
+        let fmt = DateFormatter()
+        fmt.locale = Locale(identifier: "en_US_POSIX")
+        fmt.dateFormat = "yyyy-MM-dd"
+        let today = todayPrefix.isEmpty ? fmt.string(from: now) : todayPrefix
+        let nextDay = Calendar.current.date(byAdding: .day, value: 1, to: fmt.date(from: today) ?? now) ?? now
+        let tomorrow = fmt.string(from: nextDay)
+        var dated: [(String, WidgetAgendaItem)] = []
+        for event in status.calendarEvents ?? [] {
+            let start = event.startIso ?? ""
+            var day = String(start.prefix(10))
+            var time = event.isAllDay == true ? "" : String(start.dropFirst(11).prefix(5))
+            if let id = event.choreId, id > 0, let chore = allChores.first(where: { $0.id == id }) {
+                if chore.completedToday == true && day == today { continue }
+                let pushed = String((chore.pushedToDate ?? "").prefix(10))
+                let due = String((chore.dueDate ?? "").prefix(10))
+                if pushed >= today && day <= pushed { day = pushed }
+                else if day == today && chore.dueToday == false && due > day { day = due }
+                if let hour = chore.dueTime, !hour.isEmpty { time = hour }
             }
-            .sorted { ($0.startIso ?? "") < ($1.startIso ?? "") }
-            .first
-        if let ev = upcomingEvent {
-            let d = String((ev.startIso ?? "").prefix(10))
-            let prefix = (!todayPrefix.isEmpty && d == todayPrefix) ? "Today" : WidgetSnapshot.shortDate(d)
-            nextEventLabel = "\(prefix) · \(ev.title)"
-        } else {
-            nextEventLabel = nil
+            guard day >= today, day.count == 10 else { continue }
+            let label = day == today ? "Today" : (day == tomorrow ? "Tomorrow" : WidgetSnapshot.shortDate(day))
+            let item = WidgetAgendaItem(id: event.id, day: label, title: event.title, time: time)
+            dated.append((day + time, item))
         }
+        let ordered = dated.sorted { $0.0 < $1.0 }.map { $0.1 }
+        agenda = Array(ordered.prefix(8))
+        nextEventLabel = ordered.first.map { "\($0.day) · \($0.title)" }
+
 
         // Top 4 most recently USED / UPDATED shopping lists as cards (including store-matched errand counts)
         let lists = status.shoppingLists ?? []

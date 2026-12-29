@@ -5,21 +5,21 @@ import WidgetKit
 
 /// Adaptive palette that stays crisp in Light Mode, Dark Mode, AND iOS 26 Clear/Tinted Liquid Glass.
 enum WidgetPalette {
-    static let lightBg = Color(red: 0.957, green: 0.914, blue: 0.824)
-    static let darkBg = Color(red: 0.118, green: 0.114, blue: 0.102)
+    static let lightBg = Color(red: 244/255.0, green: 233/255.0, blue: 210/255.0)
+    static let darkBg = Color(red: 13/255.0, green: 14/255.0, blue: 17/255.0)
 
-    static let lightCard = Color(red: 1.0, green: 0.976, blue: 0.922)
-    static let darkCard = Color(red: 0.173, green: 0.165, blue: 0.149)
+    static let lightCard = Color(red: 255/255.0, green: 249/255.0, blue: 235/255.0)
+    static let darkCard = Color(red: 20/255.0, green: 22/255.0, blue: 27/255.0)
 
     static let lightInk = Color(red: 0.149, green: 0.173, blue: 0.141)
-    static let darkInk = Color(red: 0.957, green: 0.929, blue: 0.867)
+    static let darkInk = Color(red: 230/255.0, green: 229/255.0, blue: 224/255.0)
 
     static let lightMuted = Color(red: 0.365, green: 0.345, blue: 0.298)
-    static let darkMuted = Color(red: 0.678, green: 0.651, blue: 0.596)
+    static let darkMuted = Color(red: 161/255.0, green: 166/255.0, blue: 176/255.0)
 
-    static let terracotta = Color(red: 0.729, green: 0.341, blue: 0.239)
-    static let sage = Color(red: 0.278, green: 0.569, blue: 0.420)
-    static let amber = Color(red: 0.788, green: 0.545, blue: 0.165)
+    static let terracotta = Color(red: 169/255.0, green: 71/255.0, blue: 47/255.0)
+    static let sage = Color(red: 38/255.0, green: 95/255.0, blue: 73/255.0)
+    static let amber = Color(red: 230/255.0, green: 167/255.0, blue: 53/255.0)
     static let crimson = Color(red: 0.835, green: 0.267, blue: 0.235)
 
     static let background = lightBg
@@ -112,7 +112,7 @@ struct ChoreLockWidgetEntryView: View {
 
     private var rowFill: Color {
         if isAccented { return Color.primary.opacity(0.08) }
-        return isDark ? Color.white.opacity(0.07) : WidgetPalette.lightCard.opacity(0.85)
+        return isDark ? WidgetPalette.darkCard : WidgetPalette.lightCard
     }
 
     private var rowBorder: Color {
@@ -122,7 +122,7 @@ struct ChoreLockWidgetEntryView: View {
 
     private var activeTabFill: Color {
         if isAccented { return Color.primary.opacity(0.22) }
-        return WidgetPalette.terracotta.opacity(isDark ? 0.28 : 0.16)
+        return WidgetPalette.terracotta
     }
 
     private var activeTabBorder: Color {
@@ -452,35 +452,46 @@ struct ChoreLockWidgetEntryView: View {
 
     // MARK: - Life Tab (Paged + Snooze)
 
+    private func agendaCard(_ event: WidgetAgendaItem, featured: Bool) -> some View {
+        Link(destination: openTabURL(for: "life")) {
+            HStack(spacing: 10) {
+                Image(systemName: featured ? "calendar" : "calendar.badge.clock")
+                    .font(.system(size: featured ? 20 : 14, weight: .semibold))
+                    .foregroundStyle(isAccented ? Color.primary : (featured ? WidgetPalette.amber : primaryText))
+                    .widgetAccentable()
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(event.time.isEmpty ? event.day : event.day + "  ·  " + event.time)
+                        .font(.system(size: 11, weight: .bold, design: .rounded))
+                        .foregroundStyle(isAccented ? Color.primary : (featured ? WidgetPalette.amber : secondaryText))
+                    Text(event.title)
+                        .font(.system(size: featured ? 16 : 13, weight: .semibold, design: .rounded))
+                        .lineLimit(1).minimumScaleFactor(0.78)
+                }
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right").font(.caption2.bold()).opacity(0.65)
+            }
+            .foregroundStyle(featured && !isAccented ? Color.white : primaryText)
+            .padding(.horizontal, 12).frame(height: featured ? 55 : 41)
+            .background(RoundedRectangle(cornerRadius: 13).fill(isAccented ? Color.primary.opacity(featured ? 0.2 : 0.08) : (featured ? WidgetPalette.sage : rowFill)))
+            .contentShape(Rectangle())
+        }.buttonStyle(.plain)
+    }
+
     private func lifeTabBody(snapshot s: WidgetSnapshot, isLarge: Bool) -> some View {
-        let pageSize = isLarge ? 5 : 2
+        let tall = isLarge && family != .systemLarge
+        let slots = tall ? 8 : 4
+        let pageSize = isLarge ? slots : 2
         let items = s.lifeTodos
         let totalPages = max(1, (items.count + pageSize - 1) / pageSize)
         let page = s.lifePage % totalPages
         let visible = Array(items.dropFirst(page * pageSize).prefix(pageSize))
+        let extras = max(0, slots - max(1, visible.count))
 
-        return VStack(alignment: .leading, spacing: isLarge ? 7 : 5) {
-            if isLarge, let event = s.nextEventLabel {
-                Link(destination: openTabURL(for: "life")) {
-                    HStack(spacing: 6) {
-                        Image(systemName: "calendar")
-                            .font(.system(size: 11, weight: .bold))
-                            .foregroundStyle(isAccented ? Color.primary : WidgetPalette.amber)
-                        Text(event)
-                            .font(.system(size: 11.5, weight: .semibold))
-                            .foregroundStyle(primaryText)
-                            .lineLimit(1)
-                        Spacer(minLength: 0)
-                    }
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 6)
-                    .background(cardBackground(cornerRadius: 9))
-                }
-                .buttonStyle(.plain)
+        return VStack(alignment: .leading, spacing: isLarge ? 6 : 5) {
+            if isLarge, let event = s.agenda.first {
+                agendaCard(event, featured: true)
             }
-
             if items.isEmpty {
-                Spacer(minLength: 0)
                 Link(destination: openTabURL(for: "life")) {
                     HStack(spacing: 6) {
                         Image(systemName: "sparkles")
@@ -492,14 +503,22 @@ struct ChoreLockWidgetEntryView: View {
                     .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.plain)
-                Spacer(minLength: 0)
             } else {
                 VStack(spacing: isLarge ? 6 : 5) {
                     ForEach(visible) { row in
                         todoRow(row)
                     }
                 }
-                Spacer(minLength: 0)
+            }
+            if isLarge && extras > 0 && s.agenda.count > 1 {
+                Text("COMING UP").font(.system(size: 10, weight: .bold)).tracking(1.2)
+                    .foregroundStyle(secondaryText)
+                ForEach(Array(s.agenda.dropFirst().prefix(extras))) { event in
+                    agendaCard(event, featured: false)
+                }
+            }
+            Spacer(minLength: 0)
+            if !items.isEmpty {
                 paginationFooter(
                     tab: "life",
                     page: page,
@@ -609,7 +628,7 @@ struct ChoreLockWidgetEntryView: View {
                         .opacity(0.8)
                 }
             }
-            .foregroundStyle(active ? primaryText : secondaryText)
+            .foregroundStyle(active ? (isAccented ? primaryText : Color.white) : secondaryText)
             .padding(.horizontal, 8)
             .padding(.vertical, 4)
             .contentShape(Rectangle())
