@@ -131,6 +131,13 @@ enum WidgetLiveActivityUpdater {
     }
 }
 
+extension WidgetTabStorage {
+    static func takeNavigationRefresh() -> Bool {
+        let defaults = UserDefaults.standard
+        return Date().timeIntervalSince1970 - defaults.double(forKey: "widgetNavigationTime") < 3
+    }
+}
+
 // MARK: - Navigation & Selection Intents
 
 struct SwitchWidgetTabIntent: AppIntent {
@@ -145,7 +152,8 @@ struct SwitchWidgetTabIntent: AppIntent {
 
     func perform() async throws -> some IntentResult {
         WidgetTabStorage.activeTab = tab
-        WidgetCenter.shared.reloadAllTimelines()
+        UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: "widgetNavigationTime")
+        WidgetCenter.shared.reloadTimelines(ofKind: "ChoreLockWidget")
         return .result()
     }
 }
@@ -172,7 +180,8 @@ struct PageWidgetIntent: AppIntent {
             let cur = WidgetTabStorage.choresPage % safeTotal
             WidgetTabStorage.choresPage = (cur + delta + safeTotal) % safeTotal
         }
-        WidgetCenter.shared.reloadAllTimelines()
+        UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: "widgetNavigationTime")
+        WidgetCenter.shared.reloadTimelines(ofKind: "ChoreLockWidget")
         return .result()
     }
 }
@@ -200,7 +209,8 @@ struct SelectTimeBudgetIntent: AppIntent {
             WidgetTabStorage.selectedMinutes = minutes
             WidgetTabStorage.comboAltIndex = 0
         }
-        WidgetCenter.shared.reloadAllTimelines()
+        UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: "widgetNavigationTime")
+        WidgetCenter.shared.reloadTimelines(ofKind: "ChoreLockWidget")
         return .result()
     }
 }

@@ -46,7 +46,9 @@ struct ChoreLockProvider: TimelineProvider {
         }
         Task {
             let snapshot: WidgetSnapshot
-            if let status = await WidgetStatusLoader.fetchStatus() {
+            if WidgetTabStorage.takeNavigationRefresh(), let cached = WidgetStatusLoader.loadCachedSnapshot() {
+                snapshot = cached
+            } else if let status = await WidgetStatusLoader.fetchStatus() {
                 snapshot = WidgetSnapshot(status: status)
             } else {
                 snapshot = WidgetStatusLoader.loadCachedSnapshot() ?? .placeholder
@@ -60,7 +62,9 @@ struct ChoreLockProvider: TimelineProvider {
         Task {
             let now = Date()
             let snapshot: WidgetSnapshot
-            if let status = await WidgetStatusLoader.fetchStatus() {
+            if WidgetTabStorage.takeNavigationRefresh(), let cached = WidgetStatusLoader.loadCachedSnapshot() {
+                snapshot = cached
+            } else if let status = await WidgetStatusLoader.fetchStatus() {
                 snapshot = WidgetSnapshot(status: status)
             } else {
                 snapshot = WidgetStatusLoader.loadCachedSnapshot() ?? .placeholder
@@ -78,7 +82,9 @@ struct ChoreLockProvider: TimelineProvider {
             } else {
                 nextRefresh = now.addingTimeInterval(15 * 60)
             }
-            completion(Timeline(entries: entries, policy: .after(nextRefresh)))
+            let midnight = Calendar.current.dateInterval(of: .day, for: now)?.end ?? nextRefresh
+            let refresh = snapshot.unavailable || snapshot.isStaleOffline ? now.addingTimeInterval(60) : nextRefresh
+            completion(Timeline(entries: entries.filter { $0.date < midnight }, policy: .after(min(refresh, midnight))))
         }
     }
 }
@@ -131,15 +137,24 @@ struct ChoreLockWidgetEntryView: View {
 
     var body: some View {
         Group {
+            if entry.snapshot.unavailable {
+                VStack(spacing: 6) {
+                    Text("ChoreLock").font(.headline)
+                    Text("Today’s data unavailable").font(.caption)
+                    Link("Open ChoreLock", destination: openTabURL(for: "chores"))
+                }.frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
             switch family {
             case .systemSmall:
                 smallView
-            case .systemLarge:
+            case .systemLarge, .systemExtraLarge:
                 tabbedView(isLarge: true)
             default:
-                tabbedView(isLarge: false)
+                tabbedView(isLarge: family != .systemMedium)
+            }
             }
         }
+        .widgetURL(openTabURL(for: entry.snapshot.activeTab))
         .containerBackground(for: .widget) {
             if isAccented {
                 Color.clear
@@ -277,8 +292,8 @@ struct ChoreLockWidgetEntryView: View {
         let combo: (items: [WidgetChoreRow], totalMinutes: Int, clearsEssential: Bool) = budget > 0
             ? s.timeBudgetCombo(minutes: budget, altIndex: s.comboAltIndex)
             : (items: [], totalMinutes: 0, clearsEssential: false)
-        let items = budget > 0 ? combo.items : s.chores
-        let pageSize = isLarge ? 4 : 2
+        let items = budget > 0 ? combo.items : (s.isActuallyFinished ? [] : s.chores)
+        let pageSize = isLarge ? (family == .systemLarge ? 4 : 6) : 2
         let totalPages = max(1, (items.count + pageSize - 1) / pageSize)
         let page = s.choresPage % totalPages
         let visible = budget > 0 ? Array(items.prefix(3)) : Array(items.dropFirst(page * pageSize).prefix(pageSize))
@@ -407,7 +422,7 @@ struct ChoreLockWidgetEntryView: View {
                         HStack(spacing: 6) {
                             Image(systemName: "checkmark.seal.fill")
                                 .foregroundStyle(isAccented ? Color.primary : WidgetPalette.sage)
-                            Text("All obligations cleared")
+                            Text(s.offlineAgeLabel ?? (s.isActuallyFinished ? "Today is done" : s.shortestPathSummary))
                                 .font(.subheadline.weight(.bold))
                                 .foregroundStyle(primaryText)
                         }
@@ -597,6 +612,7 @@ struct ChoreLockWidgetEntryView: View {
             .foregroundStyle(active ? primaryText : secondaryText)
             .padding(.horizontal, 8)
             .padding(.vertical, 4)
+            .contentShape(Rectangle())
             .background(
                 Capsule()
                     .fill(active ? activeTabFill : Color.clear)
@@ -619,7 +635,8 @@ struct ChoreLockWidgetEntryView: View {
                         Image(systemName: "chevron.left")
                             .font(.system(size: 10, weight: .bold))
                             .foregroundStyle(primaryText)
-                            .frame(width: 22, height: 18)
+                            .frame(width: 30, height: 22)
+                            .contentShape(Rectangle())
                             .background(cardBackground(cornerRadius: 6))
                     }
                     .buttonStyle(.plain)
@@ -633,7 +650,8 @@ struct ChoreLockWidgetEntryView: View {
                         Image(systemName: "chevron.right")
                             .font(.system(size: 10, weight: .bold))
                             .foregroundStyle(primaryText)
-                            .frame(width: 22, height: 18)
+                            .frame(width: 30, height: 22)
+                            .contentShape(Rectangle())
                             .background(cardBackground(cornerRadius: 6))
                     }
                     .buttonStyle(.plain)
@@ -870,13 +888,31 @@ struct ChoreLockWidgetEntryView: View {
 struct ChoreLockWidget: Widget {
     let kind: String = "ChoreLockWidget"
 
+    private var sizes: [WidgetFamily] {
+        var result: [WidgetFamily] = [.systemSmall, .systemMedium, .systemLarge, .systemExtraLarge]
+        #if compiler(>=6.4)
+        if #available(iOS 27.0, *) { result.append(.systemExtraLargePortrait) }
+        #else
+        if #available(iOS 27.0, *) {
+            for raw in 0...32 {
+                if let family = WidgetFamily(rawValue: raw),
+                   family.description.lowercased().contains("portrait") {
+                    result.append(family)
+                    break
+                }
+            }
+        }
+        #endif
+        return result
+    }
+
     var body: some WidgetConfiguration {
         StaticConfiguration(kind: kind, provider: ChoreLockProvider()) { entry in
             ChoreLockWidgetEntryView(entry: entry)
         }
         .configurationDisplayName("ChoreLock Hub")
         .description("Shortest path to done, 5/10/20m picker, Chores, Life & 4 recent Shopping lists.")
-        .supportedFamilies([.systemSmall, .systemMedium, .systemLarge])
+        .supportedFamilies(sizes)
     }
 }
 
@@ -889,6 +925,9 @@ struct ChoreLockLockScreenView: View {
     var body: some View {
         let s = entry.snapshot
         Group {
+            if s.unavailable {
+                Text("Open ChoreLock")
+            } else {
             switch family {
             case .accessoryInline:
                 if let active = s.activeTimer {
@@ -945,6 +984,7 @@ struct ChoreLockLockScreenView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
+        }
         }
         .containerBackground(for: .widget) { Color.clear }
     }

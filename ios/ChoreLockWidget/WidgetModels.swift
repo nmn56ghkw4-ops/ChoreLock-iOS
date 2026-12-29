@@ -3,6 +3,9 @@ import Foundation
 // Compact DTOs & snapshot builder for ChoreLockWidget (Home Screen, Lock Screen, Live Activities & Control Center).
 
 struct WidgetStatus: Codable {
+    // All status fields are optional. This sentinel is never rendered as a real day.
+    static let empty = try! JSONDecoder().decode(WidgetStatus.self, from: Data("{}".utf8))
+
     let serverTime: String?
     let today: String?
     let enforcementTier: String?
@@ -194,6 +197,7 @@ struct WidgetTardyItem: Codable, Hashable {
 }
 
 struct WidgetScore: Codable {
+    let requirementsMet: Bool?
     let dailyScore100: Int?
     let dailyPoints: Int?
     let dailyTarget: Int?
@@ -210,6 +214,7 @@ struct WidgetScore: Codable {
     let checkpointTime: String?
 
     enum CodingKeys: String, CodingKey {
+        case requirementsMet = "requirements_met"
         case dailyScore100 = "daily_score_100"
         case dailyPoints = "daily_points"
         case dailyTarget = "daily_target"
@@ -452,6 +457,7 @@ struct WidgetSnapshot: Codable, Hashable {
     let chores: [WidgetChoreRow]
     let totalOpenCount: Int
     let remainingEssentials: Int
+    var requirementsMet = false
     let lifeTodos: [WidgetTodoRow]
     let nextEventLabel: String?
     let recentShopCards: [WidgetShopCard]
@@ -473,10 +479,11 @@ struct WidgetSnapshot: Codable, Hashable {
 
     /// True ONLY when zero requirements, zero open chores, zero active sweep, and no required journal tonight remain.
     var isActuallyFinished: Bool {
-        requirementsRemaining.isEmpty && chores.isEmpty && !journalRequiredTonight && sweepEndsAt == nil
+        !unavailable && requirementsRemaining.isEmpty && (requirementsMet || chores.isEmpty) && kitchenPrompt.isEmpty && !journalRequiredTonight && sweepEndsAt == nil
     }
 
     var shortestPathSummary: String {
+        if isActuallyFinished { return "Today is done" }
         if let driftWarning, !driftWarning.isEmpty { return driftWarning }
         if !kitchenPrompt.isEmpty { return kitchenPrompt }
         if let active = activeTimer {
@@ -484,7 +491,7 @@ struct WidgetSnapshot: Codable, Hashable {
             if active.label == "Cooldown" { return "20m cooldown · finish 1 chore to clear" }
             if active.label == "Grace" { return "Grace ticking · \(requirementsRemaining.first ?? "clear essentials")" }
         }
-        if isActuallyFinished { return "All obligations cleared today" }
+
         if requirementsRemaining.isEmpty && journalRequiredTonight {
             return "Essentials cleared · Journal tonight (\(journalThisWeek)/\(journalTargetWeek))"
         }
@@ -494,7 +501,7 @@ struct WidgetSnapshot: Codable, Hashable {
         let names = pathChores.map(\.title).joined(separator: " → ")
         if !names.isEmpty {
             let suffix = journalRequiredTonight ? " · +Journal" : ""
-            return "~\(estMins)m · \(names)\(suffix)"
+            return "Est. \(estMins)m · \(names)\(suffix)"
         }
         return "\(totalOpenCount) due today"
     }
@@ -570,60 +577,11 @@ struct WidgetSnapshot: Codable, Hashable {
         return "Cached \(mins / 60)h ago"
     }
 
-    static let placeholder = WidgetSnapshot(
-        fetchedAt: Date(),
-        isStaleOffline: false,
-        score100: 72,
-        isOffDay: false,
-        offDayMonthUsed: 1,
-        offDayMonthLimit: 7,
-        offDayWeekUsed: 0,
-        offDayWeekLimit: 2,
-        enforcementTier: "OK",
-        presenceCode: "cleared",
-        presenceHeadline: "2 essentials · ~12m",
-        lockAt: nil,
-        sweepEndsAt: nil,
-        sweepMinutes: 5,
-        cooldownEndsAt: nil,
-        overrideEndsAt: nil,
-        beforeAfterReadyAt: nil,
-        beforeAfterChoreId: nil,
-        beforeAfterChoreTitle: nil,
-        requirementsRemaining: ["Make the bed", "Dishes & sink"],
-        kitchenPrompt: "",
-        journalThisWeek: 2,
-        journalTargetWeek: 4,
-        journalRequiredTonight: false,
-        driftWarning: nil,
-        momentumDays: (0..<30).map { idx in
-            let st = idx < 18 ? (idx % 5 == 0 ? "partial" : "full") : (idx == 18 ? "off_day" : "miss")
-            return WidgetMomentumDot(id: idx, status: st, score100: st == "full" ? 90 : (st == "partial" ? 55 : 0))
-        },
-        earnedDots: 16.5,
-        targetDots: 22,
-        chores: [
-            WidgetChoreRow(id: 0, title: "Make the bed", priority: "urgent", requirePhoto: true, dueTime: "09:00", dueWithin24h: true, isDaily: true, durationMinutes: 5, minutesLate: 0, proofStage: ""),
-            WidgetChoreRow(id: 1, title: "Dishes & sink", priority: "important", requirePhoto: true, dueTime: "12:30", dueWithin24h: false, isDaily: true, durationMinutes: 10, minutesLate: 0, proofStage: ""),
-            WidgetChoreRow(id: 2, title: "Litter box", priority: "normal", requirePhoto: false, dueTime: "18:00", dueWithin24h: false, isDaily: true, durationMinutes: 5, minutesLate: 0, proofStage: "")
-        ],
-        totalOpenCount: 3,
-        remainingEssentials: 3,
-        lifeTodos: [
-            WidgetTodoRow(id: 10, title: "Call dentist", priority: "important", dueLabel: "Today", dueWithin24h: true, minutesLate: 0, storeTag: ""),
-            WidgetTodoRow(id: 11, title: "Pay water bill", priority: "normal", dueLabel: "Tomorrow", dueWithin24h: false, minutesLate: 0, storeTag: "")
-        ],
-        nextEventLabel: nil,
-        recentShopCards: [
-            WidgetShopCard(id: "g", listId: 1, categoryFilter: "food", title: "Grocery", icon: "carrot.fill", openCount: 5, errandCount: 0, previewItems: ["Milk", "Eggs"], lastActivity: "2026-12-28T14:00:00"),
-            WidgetShopCard(id: "m", listId: 1, categoryFilter: "household", title: "Misc.", icon: "shippingbox.fill", openCount: 2, errandCount: 0, previewItems: ["Paper towels"], lastActivity: "2026-12-28T13:00:00")
-        ],
-        activeTab: "chores",
-        choresPage: 0,
-        lifePage: 0,
-        selectedMinutes: 0,
-        comboAltIndex: 0
-    )
+    var unavailable: Bool { fetchedAt == .distantPast }
+
+    static var placeholder: WidgetSnapshot {
+        WidgetSnapshot(status: WidgetStatus.empty, isStaleOffline: true, fetchedAt: .distantPast)
+    }
 
     init(
         status: WidgetStatus,
@@ -665,6 +623,7 @@ struct WidgetSnapshot: Codable, Hashable {
             ? ChoreLockSharedConfig.parseServerDate(status.unlock?.overrideUntil)
             : nil
 
+        requirementsMet = status.score?.requirementsMet == true
         requirementsRemaining = status.unlock?.requirementsRemaining ?? []
         journalThisWeek = status.score?.journalThisWeek ?? 0
         journalTargetWeek = status.score?.journalTargetWeek ?? 4
@@ -1031,7 +990,8 @@ enum WidgetStatusLoader {
     static func authorizedRequest(url: URL, method: String = "GET") -> URLRequest {
         var req = URLRequest(url: url)
         req.httpMethod = method
-        req.timeoutInterval = 10
+        req.cachePolicy = .reloadIgnoringLocalCacheData
+        req.timeoutInterval = 4
         req.setValue(ChoreLockSharedConfig.ownerToken, forHTTPHeaderField: "X-Owner-Token")
         req.setValue("application/json", forHTTPHeaderField: "Accept")
         return req
@@ -1039,20 +999,36 @@ enum WidgetStatusLoader {
 
     /// Fetches compact `/api/widget` first, falls back to `/api/status`, and caches the last good response on disk.
     static func fetchStatus() async -> WidgetStatus? {
-        for path in ["/api/widget", "/api/status"] {
+        for path in ["/api/status", "/api/widget"] {
             guard let url = URL(string: "\(ChoreLockSharedConfig.serverBaseURL)\(path)") else { continue }
             let req = authorizedRequest(url: url)
             do {
                 let (data, response) = try await URLSession.shared.data(for: req)
                 guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else { continue }
-                let decoded = try JSONDecoder().decode(WidgetStatus.self, from: data)
-                cacheStatusData(data)
+                let normalized = try normalize(data)
+                let decoded = try JSONDecoder().decode(WidgetStatus.self, from: normalized)
+                guard decoded.score != nil, decoded.chores != nil else { continue }
+                cacheStatusData(normalized)
                 return decoded
             } catch {
                 continue
             }
         }
         return nil
+    }
+
+    static func normalize(_ data: Data) throws -> Data {
+        guard var root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              var todos = root["todos"] as? [[String: Any]] else { return data }
+        for i in todos.indices {
+            for key in ["needs_triage", "done", "due_within_24h"] {
+                if let number = todos[i][key] as? NSNumber {
+                    todos[i][key] = number.boolValue
+                }
+            }
+        }
+        root["todos"] = todos
+        return try JSONSerialization.data(withJSONObject: root)
     }
 
     static func cacheStatusData(_ data: Data) {
@@ -1068,7 +1044,8 @@ enum WidgetStatusLoader {
         }
         let ts = UserDefaults.standard.double(forKey: cachedStatusDateKey)
         let fetched = ts > 0 ? Date(timeIntervalSince1970: ts) : Date()
-        return WidgetSnapshot(status: status, isStaleOffline: true, fetchedAt: fetched)
+        guard Calendar.current.isDateInToday(fetched) else { return nil }
+        return WidgetSnapshot(status: status, isStaleOffline: Date().timeIntervalSince(fetched) > 30, fetchedAt: fetched)
     }
 
     /// Sends a POST mutation and decodes returned `{"status": ...}` directly to halve latency per widget tap.
