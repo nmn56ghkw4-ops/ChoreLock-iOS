@@ -298,7 +298,7 @@ struct SweepTimerCard: View {
                 size: 48
             )
             VStack(alignment: .leading, spacing: 5) {
-                Text(sweepMinutes >= 20 ? "20-minute clutter sweep" : chore.title)
+                Text(sweepMinutes > 0 ? "\(sweepMinutes)-minute clutter sweep" : chore.title)
                     .font(.headline.weight(.semibold))
                     .foregroundColor(chore.completedToday ? PaperTheme.muted : PaperTheme.ink)
                     .lineLimit(2)

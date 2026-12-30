@@ -374,6 +374,7 @@ final class LocationGeofenceManager: NSObject, ObservableObject, CLLocationManag
         defaults.removeObject(forKey: returnedHomeDefaultsKey)
         lastWiFiReport = .distantPast
         NotificationManager.shared.stopAudibleAlert()
+        NotificationManager.shared.cancelHomePresenceAlerts()
         _ = await sendPresence("leave", body: ["observed_at": left])
         if homeState == .outside { onLeftHome?() }
     }
@@ -407,7 +408,7 @@ final class LocationGeofenceManager: NSObject, ObservableObject, CLLocationManag
         }
         guard hasCurrentHomeWiFi, defaults.string(forKey: returnedHomeDefaultsKey) == returned,
               response["newly_armed"] as? Bool == true else { return }
-        NotificationManager.shared.sendCalmReminder(title: "Welcome home", body: "Your 15-minute grace period has started.")
+        NotificationManager.shared.sendWelcomeHomeNotification()
         onArrivedHome?(true)
     }
 

@@ -561,6 +561,7 @@ final class APIClient: ObservableObject {
         ensureCurrentLocalDay()
         applyOptimisticPhotoStates()
         saveLocalCache()
+        syncNotifications(for: decoded)
 
         // Reserve strongest haptic exclusively for an authentic server-confirmed unlock transition.
         if let prevMet, !prevMet && nowMet {
@@ -618,34 +619,64 @@ final class APIClient: ObservableObject {
             LiveActivityManager.shared.syncStoreActivityIfActive(from: decoded)
             isOffline = false
             errorMessage = nil
-            let isDelayed = decoded.presenceState?.code == "delayed"
-            let isManualHome = decoded.presenceState?.isManualHome == true
-            let homeTriggered = !isDelayed && (isManualHome || (LocationGeofenceManager.shared.hasCurrentHomeWiFi
-                && decoded.pacing.homeWiFiConfirmed == true))
-            NotificationManager.shared.syncEveningJournalNotification(
-                promptTime: decoded.journal.promptTime,
-                todayISO: decoded.today,
-                nightsThisWeek: decoded.score?.journalThisWeek ?? 0,
-                doneToday: decoded.journal.today.wordCount >= 30,
-                requiredTonight: decoded.score?.journalRequiredTonight ?? false,
-                homeTriggered: homeTriggered
-            )
-            NotificationManager.shared.syncHomeLockAlert(
-                locked: decoded.isPhoneLocked && decoded.pacing.homeWiFiConfirmed == true,
-                lockAt: decoded.pacing.lockAt,
-                message: decoded.unlock?.reason ?? decoded.inconsolableMessage
-            )
-            NotificationManager.shared.syncTardyEscalationNotifications(
-                items: decoded.tardyItems ?? [],
-                isAtHome: homeTriggered,
-                remainingEssentials: remainingEssentialCount(for: decoded)
-            )
-            if decoded.pacing.arrivalCheckNeeded != true {
-                NotificationManager.shared.cancelArrivalKitchenPesters()
-            }
         } catch {
             // Stay completely usable offline using local cache!
             isOffline = true
+        }
+    }
+
+    private func syncNotifications(for decoded: StatusResponse) {
+        let isDelayed = decoded.presenceState?.code == "delayed"
+        let isManualHome = decoded.presenceState?.isManualHome == true
+        let homeTriggered = !isDelayed && (isManualHome || (LocationGeofenceManager.shared.hasCurrentHomeWiFi
+            && decoded.pacing.homeWiFiConfirmed == true))
+        let dailyDue = decoded.chores.filter {
+            $0.dueToday && !$0.isMaintenance && $0.planKind != "journal"
+        }
+        let doneDailyCount = dailyDue.filter(\.completedToday).count
+        let remainingEssentials = remainingEssentialCount(for: decoded)
+        let sweepRunning = (decoded.score?.sweepUntil ?? 0) > Int(Date().timeIntervalSince1970)
+        let isOffDay = decoded.offDayStatus?.activeToday == true
+        let weekDots = NotificationManager.shared.formatWeekDots(
+            from: decoded.effectiveMomentum30 ?? decoded.score?.momentum30,
+            todayISO: decoded.today
+        )
+        NotificationManager.shared.cacheDailySummary(
+            remainingCount: remainingEssentials,
+            doneCount: doneDailyCount,
+            weekDotsLine: weekDots,
+            todayISO: decoded.today
+        )
+        NotificationManager.shared.syncEveningJournalNotification(
+            promptTime: decoded.journal.promptTime,
+            todayISO: decoded.today,
+            nightsThisWeek: decoded.score?.journalThisWeek ?? 0,
+            doneToday: decoded.journal.today.wordCount >= 30,
+            requiredTonight: decoded.score?.journalRequiredTonight ?? false,
+            homeTriggered: homeTriggered
+        )
+        NotificationManager.shared.syncHomeLockAlert(
+            locked: decoded.isPhoneLocked && decoded.pacing.homeWiFiConfirmed == true,
+            requirementsMet: decoded.isRequirementsMet,
+            lockAt: decoded.pacing.lockAt,
+            message: decoded.unlock?.reason ?? decoded.inconsolableMessage,
+            isAtHome: homeTriggered
+        )
+        NotificationManager.shared.syncStartWorkNudges(
+            isAtHome: homeTriggered,
+            isOffDay: isOffDay,
+            remainingCount: remainingEssentials,
+            doneCount: doneDailyCount,
+            sweepRunning: sweepRunning,
+            weekDotsLine: weekDots
+        )
+        NotificationManager.shared.syncTardyEscalationNotifications(
+            items: decoded.tardyItems ?? [],
+            isAtHome: homeTriggered,
+            remainingEssentials: remainingEssentials
+        )
+        if decoded.pacing.arrivalCheckNeeded != true {
+            NotificationManager.shared.cancelArrivalKitchenPesters()
         }
     }
 

@@ -71,6 +71,17 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
         identifier.hasPrefix("assistant.geo.") || (identifier.hasPrefix("geo-") && !identifier.hasPrefix("geo-home"))
     }
 
+    private func isAudibleChoreLockAlert(_ identifier: String) -> Bool {
+        isLocationReminder(identifier)
+            || identifier.hasPrefix("home-welcome")
+            || identifier.hasPrefix("home-start-nudge-")
+            || identifier.hasPrefix("home-lock-fire-")
+            || identifier.hasPrefix("tardy-esc-")
+            || identifier.hasPrefix("tardy-snooze-")
+            || identifier.hasPrefix("evening-journal-")
+            || identifier.hasPrefix("life-")
+    }
+
     private func migratePendingNotifications(_ center: UNUserNotificationCenter) {
         let alarmIDs = ["arrival-lock-fire", "lockdown-checkpoint", "geo-home-arrived"]
             + (0..<40).map { "lockdown-nag-\($0)" }
@@ -78,15 +89,16 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
         center.getPendingNotificationRequests { pending in
             for request in pending where !alarmIDs.contains(request.identifier) {
                 guard let content = request.content.mutableCopy() as? UNMutableNotificationContent else { continue }
-                if self.isLocationReminder(request.identifier) {
-                    // A standard chime replaces the legacy store siren.
-                    guard request.identifier.hasPrefix("geo-"), content.sound != nil else { continue }
-                    content.sound = .default
-                } else {
-                    guard content.sound != nil || content.interruptionLevel == .timeSensitive else { continue }
-                    content.sound = nil
-                    content.interruptionLevel = .active
+                if self.isAudibleChoreLockAlert(request.identifier) {
+                    if request.identifier.hasPrefix("geo-"), content.sound != nil {
+                        content.sound = .default
+                        center.add(UNNotificationRequest(identifier: request.identifier, content: content, trigger: request.trigger))
+                    }
+                    continue
                 }
+                guard content.sound != nil || content.interruptionLevel == .timeSensitive else { continue }
+                content.sound = nil
+                content.interruptionLevel = .active
                 center.add(UNNotificationRequest(identifier: request.identifier, content: content, trigger: request.trigger))
             }
         }
@@ -111,19 +123,229 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
         center.setNotificationCategories([tardyCategory])
     }
 
+    private func parseServerLocalDate(_ raw: String) -> Date? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let iso = ISO8601DateFormatter()
+        iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let d = iso.date(from: trimmed) { return d }
+        iso.formatOptions = [.withInternetDateTime]
+        if let d = iso.date(from: trimmed) { return d }
+        let localFmt = DateFormatter()
+        localFmt.calendar = Calendar.current
+        localFmt.timeZone = TimeZone.current
+        localFmt.locale = Locale(identifier: "en_US_POSIX")
+        localFmt.dateFormat = "yyyy-MM-dd'T'HH:mm:ss"
+        return localFmt.date(from: String(trimmed.prefix(19)))
+    }
+
+    func formatWeekDots(from momentum: Momentum30?, todayISO: String) -> String {
+        guard let days = momentum?.days, !days.isEmpty else { return "" }
+        let fmt = DateFormatter()
+        fmt.calendar = Calendar(identifier: .iso8601)
+        fmt.timeZone = TimeZone.current
+        fmt.locale = Locale(identifier: "en_US_POSIX")
+        fmt.dateFormat = "yyyy-MM-dd"
+        let anchor = fmt.date(from: String(todayISO.prefix(10))) ?? Date()
+        var isoCal = Calendar(identifier: .iso8601)
+        isoCal.firstWeekday = 2
+        let weekday = isoCal.component(.weekday, from: anchor)
+        let daysFromMon = (weekday + 5) % 7
+        guard let monday = isoCal.date(byAdding: .day, value: -daysFromMon, to: isoCal.startOfDay(for: anchor)) else {
+            return ""
+        }
+        let byDate = Dictionary(uniqueKeysWithValues: days.map { (String($0.date.prefix(10)), $0.status.lowercased()) })
+        var glyphs: [String] = []
+        for offset in 0..<7 {
+            guard let d = isoCal.date(byAdding: .day, value: offset, to: monday) else { continue }
+            let key = fmt.string(from: d)
+            let status = byDate[key] ?? ""
+            switch status {
+            case "full": glyphs.append("●")
+            case "partial": glyphs.append("◐")
+            case "off_day", "sick": glyphs.append("◌")
+            default: glyphs.append("○")
+            }
+        }
+        return glyphs.joined()
+    }
+
+    func cacheDailySummary(remainingCount: Int, doneCount: Int, weekDotsLine: String, todayISO: String) {
+        let defaults = UserDefaults.standard
+        defaults.set(max(0, remainingCount), forKey: "chorelock_cached_remaining_today")
+        defaults.set(max(0, doneCount), forKey: "chorelock_cached_done_today")
+        defaults.set(weekDotsLine, forKey: "chorelock_cached_week_dots")
+        defaults.set(String(todayISO.prefix(10)), forKey: "chorelock_cached_summary_date")
+    }
+
+    private func buildDailyNudgeBody(remainingCount: Int, weekDotsLine: String) -> String {
+        if remainingCount <= 0 {
+            return weekDotsLine.isEmpty ? "You're all caught up today." : "All caught up · \(weekDotsLine)"
+        }
+        let taskWord = remainingCount == 1 ? "task" : "tasks"
+        if weekDotsLine.isEmpty {
+            return "\(remainingCount) \(taskWord) today."
+        }
+        return "\(remainingCount) \(taskWord) today · \(weekDotsLine)"
+    }
+
+    func sendWelcomeHomeNotification() {
+        let defaults = UserDefaults.standard
+        let sameDay = defaults.string(forKey: "chorelock_cached_summary_date") == localDayKey()
+        let remaining = sameDay ? defaults.integer(forKey: "chorelock_cached_remaining_today") : -1
+        let dots = sameDay ? (defaults.string(forKey: "chorelock_cached_week_dots") ?? "") : ""
+        let content = UNMutableNotificationContent()
+        content.title = "Welcome home"
+        if remaining >= 0 {
+            content.body = buildDailyNudgeBody(remainingCount: remaining, weekDotsLine: dots)
+        } else {
+            content.body = "Your 15-minute grace period has started."
+        }
+        content.sound = notificationSound(for: Date())
+        content.interruptionLevel = .timeSensitive
+        let center = UNUserNotificationCenter.current()
+        let id = "home-welcome-\(localDayKey())"
+        center.removePendingNotificationRequests(withIdentifiers: [id])
+        center.add(UNNotificationRequest(identifier: id, content: content, trigger: nil))
+    }
+
+    func cancelHomePresenceAlerts() {
+        let center = UNUserNotificationCenter.current()
+        center.getPendingNotificationRequests { pending in
+            let ids = pending.map(\.identifier).filter {
+                $0.hasPrefix("home-start-nudge-") || $0.hasPrefix("home-lock-fire-")
+            }
+            if !ids.isEmpty {
+                center.removePendingNotificationRequests(withIdentifiers: ids)
+            }
+        }
+    }
+
+    /// Low-pressure hourly reminders while at home until the user starts (completes any task or starts a sweep).
+    /// Strictly at most once per clock hour within 8 AM–8 PM. Stops immediately once started or finished.
+    func syncStartWorkNudges(
+        isAtHome: Bool,
+        isOffDay: Bool,
+        remainingCount: Int,
+        doneCount: Int,
+        sweepRunning: Bool,
+        weekDotsLine: String
+    ) {
+        let center = UNUserNotificationCenter.current()
+        let shouldNudge = isAtHome && !isOffDay && remainingCount > 0 && doneCount == 0 && !sweepRunning
+        if !shouldNudge {
+            center.getPendingNotificationRequests { pending in
+                let stale = pending.map(\.identifier).filter { $0.hasPrefix("home-start-nudge-") }
+                if !stale.isEmpty {
+                    center.removePendingNotificationRequests(withIdentifiers: stale)
+                }
+            }
+            return
+        }
+
+        let todayKey = localDayKey()
+        let persistedKey = "chorelock_start_nudge_ids_\(todayKey)"
+        let defaults = UserDefaults.standard
+        let bodyText = buildDailyNudgeBody(remainingCount: remainingCount, weekDotsLine: weekDotsLine)
+
+        center.getPendingNotificationRequests { pending in
+            let existingIds = pending.map(\.identifier).filter { $0.hasPrefix("home-start-nudge-") }
+            let staleDayIds = existingIds.filter { !$0.hasPrefix("home-start-nudge-\(todayKey)-") }
+            if !staleDayIds.isEmpty {
+                center.removePendingNotificationRequests(withIdentifiers: staleDayIds)
+            }
+
+            let cal = Calendar.current
+            let now = Date()
+            let persistedIds = Set(defaults.stringArray(forKey: persistedKey) ?? [])
+            let alreadyQueuedOrFired = Set(existingIds).union(persistedIds)
+            var newlyPersisted = persistedIds
+
+            for offsetHours in 1...8 {
+                guard let fireDate = cal.date(byAdding: .hour, value: offsetHours, to: now) else { continue }
+                guard self.localDayKey(fireDate) == todayKey, self.isWithinAudibleWindow(fireDate) else { continue }
+                let hour = cal.component(.hour, from: fireDate)
+                let ident = String(format: "home-start-nudge-%@-%02d", todayKey, hour)
+                guard !alreadyQueuedOrFired.contains(ident) else { continue }
+
+                let content = UNMutableNotificationContent()
+                content.title = "Ready when you are"
+                content.body = bodyText
+                content.sound = .default
+                content.interruptionLevel = .timeSensitive
+                content.badge = NSNumber(value: remainingCount)
+                let comps = cal.dateComponents([.year, .month, .day, .hour, .minute, .second], from: fireDate)
+                let trigger = UNCalendarNotificationTrigger(dateMatching: comps, repeats: false)
+                center.add(UNNotificationRequest(identifier: ident, content: content, trigger: trigger))
+                newlyPersisted.insert(ident)
+            }
+
+            if newlyPersisted.count != persistedIds.count {
+                defaults.set(Array(newlyPersisted), forKey: persistedKey)
+            }
+        }
+    }
+
     @MainActor
-    func syncHomeLockAlert(locked: Bool, lockAt: String?, message: String) {
-        guard locked, let lockAt, !lockAt.isEmpty,
+    func syncHomeLockAlert(
+        locked: Bool,
+        requirementsMet: Bool,
+        lockAt: String?,
+        message: String,
+        isAtHome: Bool
+    ) {
+        let center = UNUserNotificationCenter.current()
+        guard isAtHome, !requirementsMet, let lockAt, !lockAt.isEmpty,
+              let lockDate = parseServerLocalDate(lockAt) else {
+            stopAudibleAlert()
+            center.getPendingNotificationRequests { pending in
+                let stale = pending.map(\.identifier).filter { $0.hasPrefix("home-lock-fire-") }
+                if !stale.isEmpty { center.removePendingNotificationRequests(withIdentifiers: stale) }
+            }
+            return
+        }
+
+        let lockIdent = "home-lock-fire-\(lockAt)"
+        let now = Date()
+        let defaults = UserDefaults.standard
+        let announcedKey = "chorelock_last_announced_home_lock"
+
+        // Schedule a background-reliable notification when the grace period expires (even with app closed).
+        if lockDate > now.addingTimeInterval(2) {
+            center.getPendingNotificationRequests { pending in
+                let stale = pending.map(\.identifier).filter { $0.hasPrefix("home-lock-fire-") && $0 != lockIdent }
+                if !stale.isEmpty { center.removePendingNotificationRequests(withIdentifiers: stale) }
+                guard !pending.contains(where: { $0.identifier == lockIdent }) else { return }
+                let content = UNMutableNotificationContent()
+                content.title = "ChoreLock"
+                content.body = message
+                content.sound = self.notificationSound(for: lockDate)
+                content.interruptionLevel = .timeSensitive
+                let comps = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute, .second], from: lockDate)
+                let trigger = UNCalendarNotificationTrigger(dateMatching: comps, repeats: false)
+                center.add(UNNotificationRequest(identifier: lockIdent, content: content, trigger: trigger))
+            }
+            return
+        }
+
+        guard locked,
               UIApplication.shared.applicationState == .active,
               LocationGeofenceManager.shared.hasCurrentHomeWiFi else {
             stopAudibleAlert()
             return
         }
-        let defaults = UserDefaults.standard
-        let key = "chorelock_last_announced_home_lock"
-        guard defaults.string(forKey: key) != lockAt else { return }
-        defaults.set(lockAt, forKey: key)
-        sendCalmReminder(title: "ChoreLock", body: message)
+        guard defaults.string(forKey: announcedKey) != lockAt else { return }
+        defaults.set(lockAt, forKey: announcedKey)
+        center.getDeliveredNotifications { delivered in
+            let alreadyShown = delivered.contains { $0.request.identifier == lockIdent }
+            guard !alreadyShown else { return }
+            let content = UNMutableNotificationContent()
+            content.title = "ChoreLock"
+            content.body = message
+            content.sound = self.notificationSound(for: Date())
+            content.interruptionLevel = .timeSensitive
+            center.add(UNNotificationRequest(identifier: lockIdent, content: content, trigger: nil))
+        }
         guard isWithinAudibleWindow(),
               let url = Bundle.main.url(forResource: "chorelock_alarm", withExtension: "wav") else { return }
         do {
@@ -297,8 +519,8 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
         willPresent notification: UNNotification,
         withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
     ) {
-        let locationSound = isLocationReminder(notification.request.identifier) && isWithinAudibleWindow()
-        completionHandler(locationSound ? [.banner, .sound, .badge, .list] : [.banner, .badge, .list])
+        let allowSound = isAudibleChoreLockAlert(notification.request.identifier) && isWithinAudibleWindow()
+        completionHandler(allowSound ? [.banner, .sound, .badge, .list] : [.banner, .badge, .list])
     }
 
     func userNotificationCenter(
