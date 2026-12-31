@@ -167,6 +167,8 @@ struct ContentView: View {
     @State private var deepLinkedStoreName: String? = nil
     @State private var pendingFrictionGo = false
     @State private var pendingFrictionChoreId: Int? = nil
+    @State private var highlightedChoreID: Int? = nil
+    @State private var highlightedTodoID: Int? = nil
     @AppStorage("chorelock_last_notif_id") private var lastSeenNotifId: Int = 0
     @AppStorage("chorelock_last_maint_prompt_day") private var lastMaintPromptDay: String = ""
     @AppStorage("chorelock_appearance_mode") private var appearanceMode: String = "light"
@@ -352,33 +354,27 @@ struct ContentView: View {
     }
 
     private func handleTardyAction(_ item: TardyItem) {
-        snoozeTardy(item)
         if item.kind == "todo" {
-            Task { await api.toggleTodo(item.id) }
+            let onTodayChores = api.status?.weekProjections?
+                .first(where: { $0.date == api.localToday })?.todos
+                .contains(where: { $0.id == item.id }) == true
+            if onTodayChores {
+                highlightedChoreID = nil
+                highlightedTodoID = item.id
+                selectedTab = .chores
+            } else {
+                selectedTab = .life
+            }
             return
         }
-        let pk = item.planKind ?? ""
-        if pk == "journal" {
+        if (item.planKind ?? "") == "journal" {
             journalTargetDate = api.status?.journal.overdueDate
             showJournalSheet = true
             return
         }
-        if pk == "sweep" {
-            selectedTab = .chores
-            Task { _ = await api.startSweep() }
-            return
-        }
-        if pk == "dishes" {
-            showArrivalKitchenCheck = true
-            return
-        }
-        if let chore = api.status?.chores.first(where: { $0.id == item.id }) {
-            if item.requirePhoto {
-                cameraDestination = .chore(chore, isBefore: false, bypassTimer: false)
-                return
-            }
-            Task { await api.completeChore(chore, dueDate: item.dueDate) }
-        }
+        highlightedTodoID = nil
+        highlightedChoreID = item.id
+        selectedTab = .chores
     }
 
     @State private var showGlobalAskSheet = false
@@ -473,6 +469,8 @@ struct ContentView: View {
         case .chores:
             ChoresTab(
                 api: api,
+                highlightedChoreID: $highlightedChoreID,
+                highlightedTodoID: $highlightedTodoID,
                 onPhotoTap: openChorePhoto,
                 onSubmitNow: { chore in
                     cameraDestination = .chore(chore, isBefore: false, bypassTimer: true)
@@ -994,6 +992,8 @@ struct HomeLandingTab: View {
 
 struct ChoresTab: View {
     @ObservedObject var api: APIClient
+    @Binding var highlightedChoreID: Int?
+    @Binding var highlightedTodoID: Int?
     let onPhotoTap: (Chore, Bool) -> Void
     let onSubmitNow: (Chore) -> Void
     let onReschedule: (Chore) -> Void
@@ -1015,6 +1015,8 @@ struct ChoresTab: View {
     @State private var swipeOffset: CGFloat = 0
     @State private var swipeForward: Bool = true
     @State private var askContext: AssistantContext? = nil
+    @State private var blinkOn = false
+    @State private var highlightTask: Task<Void, Never>? = nil
     private static let dayFull = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
 
     static func todayWeekdayIndex() -> Int {
@@ -1026,47 +1028,58 @@ struct ChoresTab: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                ScrollView {
-                    VStack(spacing: 0) {
-                        if let s = api.status {
-                            totalsHeaderCard(s)
-                            searchBar
-                            weekdaySelectorBar
-                            dayPlanSection(s)
-                        }
-                    }
-                    .frame(maxWidth: .infinity)
-                }
-                .simultaneousGesture(
-                    DragGesture(minimumDistance: 24, coordinateSpace: .local)
-                        .onChanged { value in
-                            let dx = value.translation.width
-                            let dy = value.translation.height
-                            if abs(dx) > abs(dy) * 1.2 {
-                                swipeOffset = dx
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        VStack(spacing: 0) {
+                            if let s = api.status {
+                                totalsHeaderCard(s)
+                                searchBar
+                                weekdaySelectorBar
+                                dayPlanSection(s)
                             }
                         }
-                        .onEnded { value in
-                            let dx = value.translation.width
-                            let dy = value.translation.height
-                            if abs(dx) > 55 && abs(dx) > abs(dy) * 1.2 {
-                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                                swipeForward = dx < 0
-                                withAnimation(.spring(response: 0.36, dampingFraction: 0.80)) {
-                                    swipeOffset = 0
-                                    if dx < 0 {
-                                        selectedDay = (selectedDay + 1) % 7
-                                    } else {
-                                        selectedDay = (selectedDay + 6) % 7
+                        .frame(maxWidth: .infinity)
+                    }
+                    .onAppear {
+                        triggerHighlightIfNeeded(proxy: proxy)
+                    }
+                    .onChange(of: highlightedChoreID) { _, _ in
+                        triggerHighlightIfNeeded(proxy: proxy)
+                    }
+                    .onChange(of: highlightedTodoID) { _, _ in
+                        triggerHighlightIfNeeded(proxy: proxy)
+                    }
+                    .simultaneousGesture(
+                        DragGesture(minimumDistance: 24, coordinateSpace: .local)
+                            .onChanged { value in
+                                let dx = value.translation.width
+                                let dy = value.translation.height
+                                if abs(dx) > abs(dy) * 1.2 {
+                                    swipeOffset = dx
+                                }
+                            }
+                            .onEnded { value in
+                                let dx = value.translation.width
+                                let dy = value.translation.height
+                                if abs(dx) > 55 && abs(dx) > abs(dy) * 1.2 {
+                                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                    swipeForward = dx < 0
+                                    withAnimation(.spring(response: 0.36, dampingFraction: 0.80)) {
+                                        swipeOffset = 0
+                                        if dx < 0 {
+                                            selectedDay = (selectedDay + 1) % 7
+                                        } else {
+                                            selectedDay = (selectedDay + 6) % 7
+                                        }
+                                    }
+                                } else {
+                                    withAnimation(.spring(response: 0.32, dampingFraction: 0.78)) {
+                                        swipeOffset = 0
                                     }
                                 }
-                            } else {
-                                withAnimation(.spring(response: 0.32, dampingFraction: 0.78)) {
-                                    swipeOffset = 0
-                                }
                             }
-                        }
-                )
+                    )
+                }
                 sweepDock
             }
             .pagePaper(.forest)
@@ -1331,6 +1344,16 @@ struct ChoresTab: View {
                 }
                 .padding(.horizontal, 16).padding(.vertical, 9)
                 .precisionBand()
+                .overlay(
+                    Rectangle()
+                        .fill(PaperTheme.crimson.opacity(highlightedTodoID == pt.id && blinkOn ? 0.18 : 0))
+                        .overlay(
+                            Rectangle()
+                                .strokeBorder(PaperTheme.crimson.opacity(highlightedTodoID == pt.id && blinkOn ? 0.9 : 0), lineWidth: 2)
+                        )
+                        .allowsHitTesting(false)
+                )
+                .id("todo-\(pt.id)")
                 .contextMenu { projectedTodoMenuItems(pt, full: full) }
             }
         }
@@ -1415,8 +1438,49 @@ struct ChoresTab: View {
         }
         .padding(.horizontal, 16).padding(.vertical, 10)
         .precisionBand()
+        .overlay(
+            Rectangle()
+                .fill(PaperTheme.crimson.opacity(highlightedChoreID == ch.id && blinkOn ? 0.18 : 0))
+                .overlay(
+                    Rectangle()
+                        .strokeBorder(PaperTheme.crimson.opacity(highlightedChoreID == ch.id && blinkOn ? 0.9 : 0), lineWidth: 2)
+                )
+                .allowsHitTesting(false)
+        )
+        .id("chore-\(ch.id)")
         .contextMenu {
             choreRowMenuItems(item, today: today)
+        }
+    }
+
+    private func triggerHighlightIfNeeded(proxy: ScrollViewProxy) {
+        let targetID: String
+        if let cid = highlightedChoreID {
+            targetID = "chore-\(cid)"
+        } else if let tid = highlightedTodoID {
+            targetID = "todo-\(tid)"
+        } else {
+            return
+        }
+        searchText = ""
+        selectedDay = ChoresTab.todayWeekdayIndex()
+        highlightTask?.cancel()
+        highlightTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 120_000_000)
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeInOut(duration: 0.25)) {
+                proxy.scrollTo(targetID, anchor: .center)
+            }
+            for _ in 0..<3 {
+                withAnimation(.easeInOut(duration: 0.22)) { blinkOn = true }
+                try? await Task.sleep(nanoseconds: 260_000_000)
+                guard !Task.isCancelled else { return }
+                withAnimation(.easeInOut(duration: 0.22)) { blinkOn = false }
+                try? await Task.sleep(nanoseconds: 220_000_000)
+                guard !Task.isCancelled else { return }
+            }
+            highlightedChoreID = nil
+            highlightedTodoID = nil
         }
     }
 
